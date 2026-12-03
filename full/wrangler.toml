@@ -1,0 +1,26 @@
+# Discord 综合管理系统 - Cloudflare Workers 配置
+# 部署前需要：
+#   1. wrangler d1 create discord-manage-db   → 把返回的 database_id 填入下方
+#   2. wrangler secret put ...                 → 配置环境变量（见 README）
+name = "discord-manage"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+compatibility_flags = ["nodejs_compat"]
+
+# 前端静态资源
+assets = { directory = "./static", binding = "ASSETS" }
+
+# 域名路由（fs.achenyan.xyz → 本 Worker）
+routes = [
+  { pattern = "fs.achenyan.xyz", custom_domain = true }
+]
+
+# D1 数据库
+[[d1_databases]]
+binding = "DB"
+database_name = "discord-manage-db"
+database_id = "58e18005-4559-4ffd-9cf1-17ed2a27da64"
+
+# 定时任务：每 5 分钟检查并恢复到期的「拔除身份组」处罚
+[triggers]
+crons = ["*/5 * * * *"]

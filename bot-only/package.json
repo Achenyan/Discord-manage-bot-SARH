@@ -1,0 +1,18 @@
+{
+  "name": "discord-punish-bot",
+  "version": "1.0.0",
+  "description": "Discord 综合管理 - 单 Bot 版（本地应急部署）",
+  "license": "GPL-3.0-or-later",
+  "type": "commonjs",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3",
+    "dotenv": "^16.4.5"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

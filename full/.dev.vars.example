@@ -1,0 +1,10 @@
+# 本地开发环境变量模板（复制为 .dev.vars 填入真实值，.dev.vars 不会提交）
+SESSION_SECRET = "local-dev-only-change-me"
+DISCORD_CLIENT_ID = "your-client-id"
+DISCORD_CLIENT_SECRET = "your-client-secret"
+WEBHOOK_URL = ""
+ORIGIN = "http://localhost:8787"
+BOT_TOKEN = ""
+GUILD_ID = ""
+UNROLE_ROLE_ID = ""
+VIOLATOR_ROLE_ID = ""

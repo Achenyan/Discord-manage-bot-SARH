@@ -8,7 +8,7 @@
 
 ---
 
-## ✨ 两个版本
+##  两个版本
 
 | 版本 | 适用场景 | 组成 |
 |---|---|---|
@@ -17,7 +17,7 @@
 
 ---
 
-## 📦 目录结构
+##  目录结构
 
 ```
 .
@@ -29,7 +29,7 @@
 
 ---
 
-## 🚀 全量部署版（full/）
+##  全量部署版（full/）
 1. 准备工作：安装 Node.js，注册 Cloudflare 账号，创建 Discord 应用与 D1 数据库。
 2. 进入 `full/`，复制 `.dev.vars.example` 为 `.dev.vars` 并填写。
 3. 本地一键启动：双击 `start-local.bat`（或 `start-local.ps1`）。
@@ -39,7 +39,7 @@
 
 ---
 
-## 🤖 单 Bot 版（bot-only/）
+##  单 Bot 版（bot-only/）
 1. 进入 `bot-only/`，安装 Node.js ≥ 18。
 2. 复制 `.env.example` → `.env`，填写 `DISCORD_TOKEN` / `CLIENT_ID` / `GUILD_ID` / `SITE_URL`。
 3. 复制 `config/roles.example.json` → `config/roles.json`，填写身份组 ID。
@@ -48,7 +48,7 @@
 
 ---
 
-## 🧩 功能概览
+##  功能概览
 
 - 处罚公示栏（公开、搜索、按类型筛选、自动刷新）
 - 用户档案与处罚时间线
@@ -63,25 +63,24 @@
 
 ---
 
-## 🛠 技术栈
+##  技术栈
 - 全量版：TypeScript / Cloudflare Workers / D1 / 原生前端
 - 单 Bot 版：Node.js / discord.js
 
 ---
 
-## 🤝 贡献
-欢迎提交 Issue / Pull Request。
+##  贡献
 
-<!-- TODO(作者): 编写贡献指南 -->
+开发者：Achenyan
 
 ---
 
-## 📄 许可证
+##  许可证
 本项目基于 **GNU General Public License v3.0 or later** 开源，详见 [LICENSE](./LICENSE)。
 
 ---
 
-## ⚠️ 免责声明
+##  免责声明
 本项目仅供学习与自建服务器管理使用。使用产生的任何后果由使用者自行承担。
 
 <!-- TODO(作者): 按需完善免责声明 -->

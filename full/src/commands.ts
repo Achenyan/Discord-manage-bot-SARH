@@ -29,6 +29,21 @@ export const PUNISH_COMMAND = {
   ],
 };
 
+/** /申诉 指令定义 */
+export const APPEAL_COMMAND = {
+  name: '申诉',
+  description: '对「警告」或「拔除身份组」处罚发起申诉（每人每月一次）',
+  options: [
+    { name: 'record', description: '要申诉的处罚记录（输入选择）', type: 3, required: true, autocomplete: true },
+    { name: 'reason', description: '申诉原因', type: 3, required: true },
+    { name: 'evidence', description: '申诉证据 图1（可选）', type: 11, required: false },
+    { name: 'evidence2', description: '申诉证据 图2（可选）', type: 11, required: false },
+    { name: 'evidence3', description: '申诉证据 图3（可选）', type: 11, required: false },
+    { name: 'evidence4', description: '申诉证据 图4（可选）', type: 11, required: false },
+    { name: 'evidence5', description: '申诉证据 图5（可选）', type: 11, required: false },
+  ],
+};
+
 /** GET /api/bot/setup —— 注册 guild 指令并设置交互端点（幂等，可重复调用） */
 export async function handleBotSetup(env: Env): Promise<Response> {
   if (!env.BOT_TOKEN || !env.GUILD_ID) {
@@ -46,7 +61,7 @@ export async function handleBotSetup(env: Env): Promise<Response> {
   const putRes = await fetch(`${API}/applications/${appId}/guilds/${env.GUILD_ID}/commands`, {
     method: 'PUT',
     headers: { ...auth, 'Content-Type': 'application/json' },
-    body: JSON.stringify([PUNISH_COMMAND]),
+    body: JSON.stringify([PUNISH_COMMAND, APPEAL_COMMAND]),
   });
   const putBody = putRes.ok ? await putRes.json().catch(() => null) : await putRes.text().catch(() => '');
   const commandIds = Array.isArray(putBody) ? (putBody as any[]).map((c) => ({ id: c.id, name: c.name })) : null;

@@ -6,6 +6,8 @@ import { handleDiscordInteraction } from './interactions';
 import { handleBotSetup } from './commands';
 import { handleGetSettings, handleSaveSettings } from './api/settings';
 import { processDueRestores } from './restore';
+import { processDueAppeals } from './appeals';
+import { syncAppealRoles } from './appealrole';
 import { handleCreate as handlePunishmentCreate, handleDelete as handlePunishmentDelete, handleEnd, handleList as handlePunishmentList, handleRevoke } from './api/punishments';
 import { handleProfile, handleSearch } from './api/users';
 import { handleAdd as handleModeratorAdd, handleList as handleModeratorList, handleRemove as handleModeratorRemove } from './api/moderators';
@@ -35,6 +37,8 @@ export default {
   },
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(processDueRestores(env).catch((e) => console.error('scheduled restore error:', e)));
+    ctx.waitUntil(processDueAppeals(env).catch((e) => console.error('scheduled appeal error:', e)));
+    ctx.waitUntil(syncAppealRoles(env).catch((e) => console.error('scheduled appeal-role sync error:', e)));
   },
 } satisfies ExportedHandler<Env>;
 

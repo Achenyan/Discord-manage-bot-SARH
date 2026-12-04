@@ -1,6 +1,22 @@
 /** Discord HTTP 交互端点：Slash 指令 /处罚（Ed25519 验签 + 真实处罚执行 + 留档） */
-import { addAudit, getBotConfig, insertPunishment, upsertUser, type BotConfig } from './db';
+import {
+  addAppealVote,
+  addAudit,
+  getAppeal,
+  getBotConfig,
+  getOpenAppealForPunishment,
+  getPunishment,
+  hasAppealedThisMonth,
+  insertAppeal,
+  insertPunishment,
+  listAppealablePunishments,
+  setAppealMessage,
+  tallyAppealVotes,
+  upsertUser,
+  type BotConfig,
+} from './db';
 import { addMemberRole, removeMemberRole } from './discord';
+import { grantAppealRole, revokeAppealRole } from './appealrole';
 import type { Env, PunishmentItem } from './types';
 
 const API = 'https://discord.com/api/v10';
@@ -239,6 +255,7 @@ async function processPunish(env: Env, interaction: any, p: ReturnType<typeof pa
       reason: reasonComposed,
       moderator_id: actorId,
       moderator_name: actorName,
+      evidence_url: p.imageUrl ?? null,
       items: [item],
     });
     recordId = created.id;
@@ -249,6 +266,10 @@ async function processPunish(env: Env, interaction: any, p: ReturnType<typeof pa
       action: 'PUNISHMENT_CREATE',
       detail: `[Bot指令] 处罚 #${created.id} ${targetName}（${targetId}）${p.type}${p.durationText ? ' ' + p.durationText : ''} 原因：${p.reason || '（无）'}`,
     });
+    // 警告/拔除身份组：授予「申诉资格」身份组
+    if (p.type === '警告' || p.type === '拔除身份组') {
+      await grantAppealRole(env, cfg, targetId);
+    }
   } catch (e) {
     console.error('[interactions] db error:', e);
   }
@@ -257,7 +278,7 @@ async function processPunish(env: Env, interaction: any, p: ReturnType<typeof pa
   try {
     const origin = env.ORIGIN ?? 'https://fs.achenyan.xyz';
     const typeDuration = `${p.type}${p.type === '封禁' ? '' : p.durationText || ''}`;
-    const content = `处罚留档：<@${targetId}> 因${p.reason || '（无）'}，${typeDuration}，望各位引以为戒，具体处罚请打开[处罚公示栏](${origin})查看`;
+    const content = `处罚留档：<@${targetId}> 因${p.reason || '（无）'}，${typeDuration}，望各位引以为戒，具体处罚请打开[处罚公示栏](${origin})查看\n本处罚操作人：<@${actorId}>`;
     const body: any = { content, allowed_mentions: { parse: ['users'] } };
     if (p.imageUrl) body.embeds = [{ image: { url: p.imageUrl } }];
     const res = await fetch(`${API}/channels/${channelId}/messages`, {
@@ -284,6 +305,146 @@ async function processPunish(env: Env, interaction: any, p: ReturnType<typeof pa
   }
 }
 
+// ---------- 处罚申诉 ----------
+const TYPE_NAME: Record<string, string> = { KICK: '踢出', WARN: '警告', MUTE: '禁言', UNROLE: '拔除身份组', CUSTOM: '自定义' };
+
+function appealComponents(id: number, disabled = false) {
+  return [
+    {
+      type: 1,
+      components: [
+        { type: 2, style: 3, label: '解除处罚', custom_id: `appeal:release:${id}`, disabled },
+        { type: 2, style: 4, label: '罪加一等', custom_id: `appeal:aggravate:${id}`, disabled },
+      ],
+    },
+  ];
+}
+function appealContent(a: { appellant_id: string; reason: string; evidence_url?: string | null }, origEvidence: string | null) {
+  return [
+    `处罚申诉：<@${a.appellant_id}> 发起了处罚申诉，这是他的申诉原因：${a.reason}，这是他的申诉证据：${a.evidence_url ? '（见下图）' : '（无）'}`,
+    `这是处罚留档原件证据：${origEvidence ? '（见下图）' : '（无）'}`,
+    `投票：`,
+    `1，解除处罚`,
+    `2，罪加一等`,
+    `（投票时长：1 天）`,
+  ].join('\n');
+}
+
+async function handleAppealAutocomplete(env: Env, interaction: any): Promise<Response> {
+  const opts: any[] = interaction.data.options || [];
+  const focused = opts.find((o) => o.focused);
+  if (!focused || focused.name !== 'record') return jsonResp({ type: 8, data: { choices: [] } });
+  const userId = interaction.member?.user?.id || interaction.user?.id;
+  const list = await listAppealablePunishments(env.DB, userId);
+  const typed = String(focused.value ?? '').toLowerCase();
+  const choices = list
+    .filter((p) => !typed || String(p.id).includes(typed) || String(p.reason).toLowerCase().includes(typed))
+    .slice(0, 25)
+    .map((p) => ({
+      name: `#${p.id} ${(p.types || '').split(',').map((t) => TYPE_NAME[t] || t).join('+')} · ${String(p.created_at).slice(0, 10)} · ${String(p.reason).slice(0, 40)}`,
+      value: String(p.id),
+    }));
+  return jsonResp({ type: 8, data: { choices } });
+}
+
+async function handleAppealCommand(env: Env, interaction: any, cfg: BotConfig): Promise<Response> {
+  const appealChannel = cfg.appeal_channel_id;
+  if (!appealChannel) return jsonResp(ephemeral('管理员尚未在后台「设置」里配置「申诉频道ID」'));
+  if (interaction.channel_id !== appealChannel) return jsonResp(ephemeral('请在指定的申诉频道使用 /申诉'));
+  if (cfg.appeal_role_id) {
+    const rolesArr: string[] = interaction.member?.roles || [];
+    if (!rolesArr.includes(cfg.appeal_role_id)) {
+      return jsonResp(ephemeral('你当前没有申诉资格（仅处于「警告 / 拔除身份组」处罚中的用户可申诉）'));
+    }
+  }
+  const opts: any[] = interaction.data.options || [];
+  const get = (n: string) => opts.find((o) => o.name === n)?.value;
+  const recordVal = String(get('record') ?? '').trim();
+  const reason = String(get('reason') ?? '').trim();
+  const evidenceUrls: string[] = [];
+  for (const key of ['evidence', 'evidence2', 'evidence3', 'evidence4', 'evidence5']) {
+    const aid = get(key);
+    if (aid) {
+      const u = interaction.data.resolved?.attachments?.[aid]?.url;
+      if (u) evidenceUrls.push(u);
+    }
+  }
+  if (!reason) return jsonResp(ephemeral('请填写申诉原因'));
+  const pid = parseInt(recordVal, 10);
+  if (!pid) return jsonResp(ephemeral('请选择要申诉的处罚记录'));
+  const userId = interaction.member?.user?.id || interaction.user?.id;
+  const userName = interaction.member?.user?.global_name || interaction.member?.user?.username || userId;
+  const p = await getPunishment(env.DB, pid);
+  if (!p || p.user_id !== userId) return jsonResp(ephemeral('找不到属于你的该处罚记录'));
+  if (p.status !== 'ACTIVE') return jsonResp(ephemeral('该处罚不在生效中，无法申诉'));
+  const hasType = (p.items || []).some((i) => i.type === 'WARN' || i.type === 'UNROLE');
+  if (!hasType) return jsonResp(ephemeral('仅「警告」或「拔除身份组」处罚可申诉'));
+  if (await hasAppealedThisMonth(env.DB, userId)) return jsonResp(ephemeral('你本月已使用过一次申诉，每月仅一次'));
+  if (await getOpenAppealForPunishment(env.DB, pid)) return jsonResp(ephemeral('该处罚已有进行中的申诉'));
+
+  const appealId = await insertAppeal(env.DB, {
+    punishment_id: pid,
+    guild_id: interaction.guild_id ?? env.GUILD_ID ?? null,
+    channel_id: interaction.channel_id,
+    appellant_id: userId,
+    appellant_name: userName,
+    reason,
+    evidence_url: evidenceUrls[0] ?? null,
+    evidence_urls: evidenceUrls,
+  });
+  const orig = p.evidence_url ?? null;
+  const embeds: any[] = evidenceUrls.slice(0, 9).map((u, i) => ({ title: `申诉证据 ${i + 1}`, image: { url: u } }));
+  if (orig) embeds.push({ title: '处罚留档原件证据', image: { url: orig } });
+  const evidenceLine = evidenceUrls.length ? `（见下图，共 ${evidenceUrls.length} 张）` : '（无）';
+  const content = [
+    `处罚申诉：<@${userId}> 发起了处罚申诉，这是他的申诉原因：${reason}，这是他的申诉证据：${evidenceLine}`,
+    `这是处罚留档原件证据：${orig ? '（见下图）' : '（无）'}`,
+    `投票：`,
+    `1，解除处罚`,
+    `2，罪加一等`,
+    `（投票时长：1 天）`,
+  ].join('\n');
+  const body: any = {
+    content,
+    embeds,
+    components: appealComponents(appealId),
+    allowed_mentions: { parse: ['users'] },
+  };
+  try {
+    const res = await fetch(`${API}/channels/${interaction.channel_id}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bot ${env.BOT_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.ok) {
+      const m = (await res.json()) as { id: string };
+      await setAppealMessage(env.DB, appealId, m.id);
+    } else {
+      console.error('[appeal] post message failed', res.status, await res.text().catch(() => ''));
+    }
+  } catch (e) {
+    console.error('[appeal] post message error', e);
+  }
+  // 已发起申诉 → 进入本月冷却，移除申诉资格身份组
+  await revokeAppealRole(env, cfg, userId);
+  return jsonResp(ephemeral(`已发起处罚申诉（#${appealId}），投票为期 1 天。你本月已使用申诉资格。`));
+}
+
+async function handleAppealVote(env: Env, interaction: any): Promise<Response> {
+  const m = /^appeal:(release|aggravate):(\d+)$/.exec(interaction.data?.custom_id || '');
+  if (!m) return jsonResp(ephemeral('未知操作'));
+  const choice = m[1] === 'release' ? 'RELEASE' : 'AGGRAVATE';
+  const appealId = parseInt(m[2], 10);
+  const userId = interaction.member?.user?.id || interaction.user?.id;
+  const a = await getAppeal(env.DB, appealId);
+  if (!a || a.status !== 'OPEN') return jsonResp(ephemeral('该申诉投票已结束'));
+  if (a.closes_at && Date.parse(a.closes_at.replace(' ', 'T') + 'Z') <= Date.now()) return jsonResp(ephemeral('投票已结束'));
+  const ok = await addAppealVote(env.DB, appealId, userId, choice);
+  if (!ok) return jsonResp(ephemeral('你已经投过票了'));
+  const t = await tallyAppealVotes(env.DB, appealId);
+  return jsonResp(ephemeral(`投票成功：${choice === 'RELEASE' ? '解除处罚' : '罪加一等'}（当前 解除 ${t.release} ： 罪加一等 ${t.aggravate}）`));
+}
+
 // ---------- 入口 ----------
 export async function handleDiscordInteraction(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const body = await request.text();
@@ -299,6 +460,12 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx: 
   // PING
   if (interaction.type === 1) return jsonResp({ type: 1 });
 
+  // 自动补全（申诉记录选择）
+  if (interaction.type === 4) return await handleAppealAutocomplete(env, interaction);
+
+  // 按钮交互（申诉投票）
+  if (interaction.type === 3) return await handleAppealVote(env, interaction);
+
   if (interaction.type === 2 && interaction.data?.name === '处罚') {
     const cfg = await getBotConfig(env.DB);
     if (!(await hasPunishPermission(env, interaction, cfg))) {
@@ -309,6 +476,11 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx: 
     ctx.waitUntil(processPunish(env, interaction, p, cfg).catch((e) => console.error('[interactions] processPunish error:', e)));
     // 先回 deferred（ephemeral）
     return jsonResp({ type: 5, data: { flags: 64 } });
+  }
+
+  if (interaction.type === 2 && interaction.data?.name === '申诉') {
+    const cfg = await getBotConfig(env.DB);
+    return await handleAppealCommand(env, interaction, cfg);
   }
 
   return jsonResp(ephemeral('未支持的命令'));

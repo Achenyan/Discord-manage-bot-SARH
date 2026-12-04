@@ -77,6 +77,7 @@ export interface Punishment {
   revoked_by_name: string | null;
   revoked_at: string | null;
   revoked_reason: string | null;
+  evidence_url?: string | null; // 处罚留档附图 URL
   avatar_hash?: string | null; // LEFT JOIN users 时附带
   items: PunishmentItem[]; // 处罚项列表（多选类型）
 }

@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS punishments (
   revoked_by      TEXT,
   revoked_by_name TEXT,
   revoked_at      TEXT,
-  revoked_reason  TEXT
+  revoked_reason  TEXT,
+  evidence_url    TEXT                        -- 处罚留档附图 URL（申诉时展示原件证据）
 );
 CREATE INDEX IF NOT EXISTS idx_punishments_user    ON punishments(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_punishments_created ON punishments(created_at DESC);
@@ -85,4 +86,42 @@ CREATE TABLE IF NOT EXISTS bot_config (
   key        TEXT PRIMARY KEY,
   value      TEXT,
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 处罚申诉
+CREATE TABLE IF NOT EXISTS appeals (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  punishment_id  INTEGER NOT NULL,
+  guild_id       TEXT,
+  channel_id     TEXT NOT NULL,
+  message_id     TEXT,
+  appellant_id   TEXT NOT NULL,
+  appellant_name TEXT NOT NULL,
+  reason         TEXT NOT NULL,
+  evidence_url   TEXT,
+  evidence_urls  TEXT,                            -- JSON 数组：多张申诉证据 URL
+  status         TEXT NOT NULL DEFAULT 'OPEN',   -- OPEN / CLOSED
+  result         TEXT,                            -- RELEASE / AGGRAVATE / TIE
+  votes_release  INTEGER NOT NULL DEFAULT 0,
+  votes_aggravate INTEGER NOT NULL DEFAULT 0,
+  created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+  closes_at      TEXT NOT NULL,
+  closed_at      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_appeals_status ON appeals(status, closes_at);
+CREATE INDEX IF NOT EXISTS idx_appeals_appellant ON appeals(appellant_id, created_at DESC);
+
+-- 申诉投票（每人每申诉一票）
+CREATE TABLE IF NOT EXISTS appeal_votes (
+  appeal_id  INTEGER NOT NULL,
+  voter_id   TEXT NOT NULL,
+  choice     TEXT NOT NULL,                      -- RELEASE / AGGRAVATE
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (appeal_id, voter_id)
+);
+
+-- 申诉资格身份组授予记录（谁当前持有「申诉资格」身份组）
+CREATE TABLE IF NOT EXISTS appeal_role_grants (
+  user_id    TEXT PRIMARY KEY,
+  granted_at TEXT NOT NULL DEFAULT (datetime('now'))
 );

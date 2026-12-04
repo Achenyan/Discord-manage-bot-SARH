@@ -792,6 +792,10 @@ async function renderSettingsTab(content) {
         <input id="s-unrole2" placeholder="如 123456789012345678（可留空）" value="${esc(cfg.unrole_role_id2 ?? '')}"></div>
       <div class="form-group"><label>违例者身份组 ID（拔除身份组处罚时自动添加）</label>
         <input id="s-violator" placeholder="如 123456789012345678" value="${esc(cfg.violator_role_id ?? '')}"></div>
+      <div class="form-group"><label>申诉频道 ID（仅此频道可发起 /申诉）</label>
+        <input id="s-appeal" placeholder="如 123456789012345678" value="${esc(cfg.appeal_channel_id ?? '')}"></div>
+      <div class="form-group"><label>申诉资格身份组 ID（处罚时自动授予，申诉后/处罚失效时移除）</label>
+        <input id="s-appeal-role" placeholder="如 123456789012345678" value="${esc(cfg.appeal_role_id ?? '')}"></div>
       <div class="form-hint">填写 Discord 身份组 ID（纯数字），留空表示不设置。保存后 Bot 立即同步生效。</div>
       <div class="modal-actions"><button type="button" class="btn" onclick="saveSettings()">保存配置</button></div>`;
     $('#settings-loading').style.display = 'none';
@@ -807,6 +811,8 @@ async function saveSettings() {
     unrole_role_id: $('#s-unrole').value.trim(),
     unrole_role_id2: $('#s-unrole2').value.trim(),
     violator_role_id: $('#s-violator').value.trim(),
+    appeal_channel_id: $('#s-appeal').value.trim(),
+    appeal_role_id: $('#s-appeal-role').value.trim(),
   };
   try {
     await api('/api/settings', { method: 'PUT', body: JSON.stringify(body) });

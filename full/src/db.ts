@@ -128,6 +128,7 @@ export interface NewPunishment {
   reason: string;
   moderator_id: string;
   moderator_name: string;
+  evidence_url?: string | null;
   items: PunishmentItem[];
 }
 
@@ -136,10 +137,10 @@ export async function insertPunishment(db: D1Database, p: NewPunishment): Promis
   const expiresAt = calcExpiresAt(createdAt, p.items);
   const res = await db
     .prepare(
-      `INSERT INTO punishments (user_id, user_name, reason, moderator_id, moderator_name, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO punishments (user_id, user_name, reason, moderator_id, moderator_name, created_at, expires_at, evidence_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .bind(p.user_id, p.user_name, p.reason, p.moderator_id, p.moderator_name, createdAt, expiresAt)
+    .bind(p.user_id, p.user_name, p.reason, p.moderator_id, p.moderator_name, createdAt, expiresAt, p.evidence_url ?? null)
     .run();
   const id = Number(res.meta.last_row_id);
   if (p.items.length > 0) {
@@ -438,9 +439,13 @@ export interface BotConfig {
   unrole_role_id2: string;
   /** 「违例者」身份组 ID：拔除身份组处罚自动添加 */
   violator_role_id: string;
+  /** 申诉频道 ID：仅在此频道可发起 /申诉 */
+  appeal_channel_id: string;
+  /** 申诉资格身份组 ID：处罚(警告/拔除身份组)时自动授予，申诉后/处罚失效时移除 */
+  appeal_role_id: string;
 }
 
-const BOT_CONFIG_KEYS: (keyof BotConfig)[] = ['admin_role_id', 'mod_role_id', 'unrole_role_id', 'unrole_role_id2', 'violator_role_id'];
+const BOT_CONFIG_KEYS: (keyof BotConfig)[] = ['admin_role_id', 'mod_role_id', 'unrole_role_id', 'unrole_role_id2', 'violator_role_id', 'appeal_channel_id', 'appeal_role_id'];
 
 export async function getBotConfig(db: D1Database): Promise<BotConfig> {
   const rows = await db.prepare('SELECT key, value FROM bot_config').all<{ key: string; value: string }>();
@@ -452,6 +457,8 @@ export async function getBotConfig(db: D1Database): Promise<BotConfig> {
     unrole_role_id: map.unrole_role_id ?? '',
     unrole_role_id2: map.unrole_role_id2 ?? '',
     violator_role_id: map.violator_role_id ?? '',
+    appeal_channel_id: map.appeal_channel_id ?? '',
+    appeal_role_id: map.appeal_role_id ?? '',
   };
 }
 
@@ -507,4 +514,159 @@ export async function recordUnroleRestorePlan(
     .prepare("UPDATE punishment_items SET restore_roles = ?, added_role = ? WHERE punishment_id = ? AND type = 'UNROLE'")
     .bind(removedRoles.join(',') || null, addedRole || null, punishmentId)
     .run();
+}
+
+// ---------- 处罚申诉 ----------
+
+export interface Appeal {
+  id: number;
+  punishment_id: number;
+  guild_id: string | null;
+  channel_id: string;
+  message_id: string | null;
+  appellant_id: string;
+  appellant_name: string;
+  reason: string;
+  evidence_url: string | null;
+  evidence_urls: string | null;
+  status: string;
+  result: string | null;
+  votes_release: number;
+  votes_aggravate: number;
+  created_at: string;
+  closes_at: string;
+  closed_at: string | null;
+}
+
+export interface AppealablePunishment {
+  id: number;
+  user_id: string;
+  user_name: string;
+  reason: string;
+  created_at: string;
+  types: string;
+}
+
+/** 某用户可申诉的处罚（ACTIVE 且含 警告/拔除身份组 项） */
+export async function listAppealablePunishments(db: D1Database, userId: string): Promise<AppealablePunishment[]> {
+  const rows = await db
+    .prepare(
+      `SELECT p.id, p.user_id, p.user_name, p.reason, p.created_at, GROUP_CONCAT(i.type) AS types
+       FROM punishments p
+       JOIN punishment_items i ON i.punishment_id = p.id
+       WHERE p.user_id = ? AND p.status = 'ACTIVE'
+       GROUP BY p.id
+       HAVING SUM(CASE WHEN i.type IN ('WARN','UNROLE') THEN 1 ELSE 0 END) > 0
+       ORDER BY p.created_at DESC
+       LIMIT 25`
+    )
+    .bind(userId)
+    .all<AppealablePunishment>();
+  return rows.results ?? [];
+}
+
+/** 本月是否已申诉过（每月仅一次） */
+export async function hasAppealedThisMonth(db: D1Database, appellantId: string): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT COUNT(*) AS n FROM appeals WHERE appellant_id = ? AND created_at >= datetime('now','start of month')")
+    .bind(appellantId)
+    .first<{ n: number }>();
+  return (row?.n ?? 0) > 0;
+}
+
+export async function getOpenAppealForPunishment(db: D1Database, punishmentId: number): Promise<Appeal | null> {
+  return db.prepare("SELECT * FROM appeals WHERE punishment_id = ? AND status = 'OPEN' LIMIT 1").bind(punishmentId).first<Appeal>();
+}
+
+export async function insertAppeal(
+  db: D1Database,
+  a: { punishment_id: number; guild_id: string | null; channel_id: string; appellant_id: string; appellant_name: string; reason: string; evidence_url: string | null; evidence_urls?: string[] }
+): Promise<number> {
+  const res = await db
+    .prepare(
+      `INSERT INTO appeals (punishment_id, guild_id, channel_id, appellant_id, appellant_name, reason, evidence_url, evidence_urls, closes_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now','+1 day'))`
+    )
+    .bind(a.punishment_id, a.guild_id, a.channel_id, a.appellant_id, a.appellant_name, a.reason, a.evidence_url, a.evidence_urls && a.evidence_urls.length ? JSON.stringify(a.evidence_urls) : null)
+    .run();
+  return Number(res.meta.last_row_id);
+}
+
+export async function setAppealMessage(db: D1Database, id: number, messageId: string): Promise<void> {
+  await db.prepare('UPDATE appeals SET message_id = ? WHERE id = ?').bind(messageId, id).run();
+}
+
+export async function getAppeal(db: D1Database, id: number): Promise<Appeal | null> {
+  return db.prepare('SELECT * FROM appeals WHERE id = ?').bind(id).first<Appeal>();
+}
+
+export async function listDueAppeals(db: D1Database): Promise<Appeal[]> {
+  const rows = await db.prepare("SELECT * FROM appeals WHERE status = 'OPEN' AND closes_at <= datetime('now')").all<Appeal>();
+  return rows.results ?? [];
+}
+
+/** 记录一票；返回 true 表示成功（false=已投过） */
+export async function addAppealVote(db: D1Database, appealId: number, voterId: string, choice: string): Promise<boolean> {
+  const res = await db
+    .prepare('INSERT OR IGNORE INTO appeal_votes (appeal_id, voter_id, choice) VALUES (?, ?, ?)')
+    .bind(appealId, voterId, choice)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+export async function tallyAppealVotes(db: D1Database, appealId: number): Promise<{ release: number; aggravate: number }> {
+  const rows = await db
+    .prepare('SELECT choice, COUNT(*) AS n FROM appeal_votes WHERE appeal_id = ? GROUP BY choice')
+    .bind(appealId)
+    .all<{ choice: string; n: number }>();
+  let release = 0;
+  let aggravate = 0;
+  for (const r of rows.results ?? []) {
+    if (r.choice === 'RELEASE') release = r.n;
+    else if (r.choice === 'AGGRAVATE') aggravate = r.n;
+  }
+  return { release, aggravate };
+}
+
+export async function closeAppealRow(db: D1Database, id: number, result: string, release: number, aggravate: number): Promise<void> {
+  await db
+    .prepare("UPDATE appeals SET status = 'CLOSED', result = ?, votes_release = ?, votes_aggravate = ?, closed_at = datetime('now') WHERE id = ?")
+    .bind(result, release, aggravate, id)
+    .run();
+}
+
+/** 罪加一等：原处罚到期时间 +1 天 */
+export async function extendPunishmentOneDay(db: D1Database, id: number): Promise<void> {
+  await db.prepare("UPDATE punishments SET expires_at = datetime(expires_at, '+1 day') WHERE id = ? AND expires_at IS NOT NULL").bind(id).run();
+}
+
+// ---------- 申诉资格（身份组对账）----------
+
+/** 当前应持有「申诉资格」的用户：有生效中的警告/拔除身份组，且本月未申诉过 */
+export async function listAppealEligibleUsers(db: D1Database): Promise<string[]> {
+  const rows = await db
+    .prepare(
+      `SELECT DISTINCT p.user_id AS user_id
+       FROM punishments p
+       JOIN punishment_items i ON i.punishment_id = p.id
+       WHERE p.status = 'ACTIVE'
+         AND i.type IN ('WARN','UNROLE')
+         AND (p.expires_at IS NULL OR p.expires_at > datetime('now'))
+         AND NOT EXISTS (SELECT 1 FROM appeals a WHERE a.appellant_id = p.user_id AND a.created_at >= datetime('now','start of month'))`
+    )
+    .all<{ user_id: string }>();
+  return (rows.results ?? []).map((r) => r.user_id);
+}
+
+export async function listAppealGrants(db: D1Database): Promise<string[]> {
+  const rows = await db.prepare('SELECT user_id FROM appeal_role_grants').all<{ user_id: string }>();
+  return (rows.results ?? []).map((r) => r.user_id);
+}
+
+export async function addAppealGrant(db: D1Database, userId: string): Promise<void> {
+  await db.prepare("INSERT OR IGNORE INTO appeal_role_grants (user_id) VALUES (?)").bind(userId).run();
+}
+
+export async function removeAppealGrant(db: D1Database, userId: string): Promise<void> {
+  await db.prepare('DELETE FROM appeal_role_grants WHERE user_id = ?').bind(userId).run();
 }

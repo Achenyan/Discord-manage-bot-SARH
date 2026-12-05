@@ -64,7 +64,7 @@ function hasPermission(member, roles) {
   if (member.permissions && member.permissions.has(PermissionsBitField.Flags.Administrator)) return true;
   const ids = [roles.adminRoleId, roles.modRoleId].filter(Boolean);
   if (ids.length === 0) {
-    const role = member.guild.roles.cache.find((r) => r.name === '版主' || r.name.includes('版主'));
+    const role = member.guild.roles.cache.find((r) => r.name === '版主');
     return !!(role && member.roles.cache.has(role.id));
   }
   return ids.some((id) => member.roles.cache.has(id));
@@ -88,12 +88,16 @@ async function executePunish(guild, member, userId, type, days, reason, roles) {
     if (!member) throw new Error('用户不在服务器');
     const notes = [];
     for (const rid of (roles.removeRoleIds || []).filter(Boolean)) {
+      if (!member.roles.cache.has(rid)) { notes.push('身份组本就不存在，跳过'); continue; }
       try { await member.roles.remove(rid, reason); result.removedRoles.push(rid); notes.push('移除身份组成功'); }
       catch (e) { notes.push('移除身份组失败：' + e.message); }
     }
     if (roles.violatorRoleId) {
-      try { await member.roles.add(roles.violatorRoleId, reason); result.addedRole = roles.violatorRoleId; notes.push('添加违例者身份组成功'); }
-      catch (e) { notes.push('添加违例者身份组失败：' + e.message); }
+      if (member.roles.cache.has(roles.violatorRoleId)) { notes.push('违例者身份组已存在，跳过'); }
+      else {
+        try { await member.roles.add(roles.violatorRoleId, reason); result.addedRole = roles.violatorRoleId; notes.push('添加违例者身份组成功'); }
+        catch (e) { notes.push('添加违例者身份组失败：' + e.message); }
+      }
     }
     result.note = notes.join('，') || '未配置角色，仅记录';
   } else if (type === '警告') {
@@ -211,6 +215,7 @@ client.on('interactionCreate', async (interaction) => {
     const p = db.punishments.find((x) => x.id === pid);
     if (!p || p.userId !== interaction.user.id) return interaction.reply({ content: '找不到属于你的该处罚记录', ephemeral: true });
     if (p.status !== 'ACTIVE') return interaction.reply({ content: '该处罚不在生效中，无法申诉', ephemeral: true });
+    if (p.expiresAt && Date.parse(p.expiresAt) <= Date.now()) return interaction.reply({ content: '该处罚已到期，无法申诉', ephemeral: true });
     if (!(p.type === '警告' || p.type === '拔除身份组')) return interaction.reply({ content: '仅「警告」或「拔除身份组」处罚可申诉', ephemeral: true });
     const now = new Date();
     const sameMonth = db.appeals.some((a) => a.appellantId === interaction.user.id && new Date(a.createdAt).getFullYear() === now.getFullYear() && new Date(a.createdAt).getMonth() === now.getMonth());
@@ -240,11 +245,18 @@ client.on('interactionCreate', async (interaction) => {
       { type: 2, style: 3, label: '解除处罚', custom_id: `appeal:release:${appeal.id}` },
       { type: 2, style: 4, label: '罪加一等', custom_id: `appeal:aggravate:${appeal.id}` },
     ] }];
+    let sent = false;
     try {
-      const msg = await interaction.channel.send({ content, embeds, components: comps, allowedMentions: { parse: ['users'] } });
+      const msg = await interaction.channel.send({ content, embeds, components: comps, allowedMentions: { parse: [], users: [interaction.user.id] } });
       appeal.messageId = msg.id;
+      sent = true;
       saveDb(db);
     } catch (e) { console.error('发送申诉消息失败：', e.message); }
+    if (!sent) {
+      db.appeals = db.appeals.filter((x) => x.id !== appeal.id);
+      saveDb(db);
+      return interaction.editReply({ content: '申诉公投发布失败，请稍后重试（本次未消耗本月额度）' });
+    }
     if (roles.appealRoleId) await revokeAppeal(db, interaction.guild, interaction.user.id, roles.appealRoleId);
     return interaction.editReply({ content: `已发起处罚申诉（#${appeal.id}），投票为期 1 天。你本月已使用申诉资格。` });
   }
@@ -263,56 +275,70 @@ async function runRestores() {
     if (r.type !== '拔除身份组' || r.restored) continue;
     const due = (r.status === 'ENDED' || r.status === 'REVOKED') || (r.status === 'ACTIVE' && r.expiresAt && Date.parse(r.expiresAt) <= Date.now());
     if (!due) continue;
+    let failed = false;
     try {
       const guild = await client.guilds.fetch(process.env.GUILD_ID);
       const member = await guild.members.fetch(r.userId).catch(() => null);
       if (member) {
-        for (const rid of (r.removedRoles || [])) await member.roles.add(rid).catch((e) => console.error('恢复添加角色失败', rid, e.message));
-        if (r.addedRole) await member.roles.remove(r.addedRole).catch((e) => console.error('恢复移除违例者角色失败', e.message));
+        for (const rid of (r.removedRoles || [])) {
+          try { await member.roles.add(rid); } catch (e) { failed = true; console.error('恢复添加角色失败', rid, e.message); }
+        }
+        if (r.addedRole) {
+          try { await member.roles.remove(r.addedRole); } catch (e) { failed = true; console.error('恢复移除违例者角色失败', e.message); }
+        }
       }
-    } catch (e) { console.error('恢复异常：', e.message); }
+    } catch (e) { failed = true; console.error('恢复异常：', e.message); }
+    if (failed) { console.error('恢复未完成，将重试 #' + r.id); continue; }
     r.restored = true; r.restoredAt = new Date().toISOString(); changed = true;
     log(`已恢复处罚 #${r.id} 用户 ${r.userName}`);
   }
   if (changed) saveDb(db);
 }
 
+let appealsRunning = false;
 async function runAppeals() {
-  const db = loadDb();
-  let changed = false;
-  for (const a of db.appeals) {
-    if (a.status !== 'OPEN' || !a.closesAt || Date.parse(a.closesAt) > Date.now()) continue;
-    const t = tally(a);
-    let result;
-    if (t.release > t.aggravate) result = 'RELEASE';
-    else if (t.aggravate > t.release) result = 'AGGRAVATE';
-    else result = 'TIE';
-    const p = db.punishments.find((x) => x.id === a.punishmentId);
-    try {
-      if (p && result === 'RELEASE') p.status = 'REVOKED';
-      else if (p && result === 'AGGRAVATE' && p.expiresAt) p.expiresAt = new Date(Date.parse(p.expiresAt) + 24 * 3600 * 1000).toISOString();
-    } catch (e) { console.error('申诉结果应用失败：', e.message); }
-    a.status = 'CLOSED'; a.result = result; a.closedAt = new Date().toISOString(); a.votesRelease = t.release; a.votesAggravate = t.aggravate;
-    changed = true;
-    // 编辑原消息
-    if (a.messageId) {
+  if (appealsRunning) return;
+  appealsRunning = true;
+  try {
+    const db = loadDb();
+    let changed = false;
+    for (const a of db.appeals) {
+      if (a.status !== 'OPEN' || !a.closesAt || Date.parse(a.closesAt) > Date.now()) continue;
+      // 认领，避免重复结算
+      a.status = 'PROCESSING'; changed = true; saveDb(db);
+      const t = tally(a);
+      let result;
+      if (t.release > t.aggravate) result = 'RELEASE';
+      else if (t.aggravate > t.release) result = 'AGGRAVATE';
+      else result = 'TIE';
+      const p = db.punishments.find((x) => x.id === a.punishmentId);
       try {
-        const guild = await client.guilds.fetch(process.env.GUILD_ID);
-        const ch = await guild.channels.fetch(a.channelId);
-        const msg = await ch.messages.fetch(a.messageId);
-        const resultText = result === 'RELEASE' ? '解除处罚（申诉通过）' : result === 'AGGRAVATE' ? '罪加一等（原处罚 +1 天）' : '平票，维持原判';
-        await msg.edit({
-          content: [`处罚申诉：<@${a.appellantId}> 的申诉投票已结束`, `结果：${resultText}`, `票数：解除处罚 ${t.release} ： 罪加一等 ${t.aggravate}`].join('\n'),
-          components: [{ type: 1, components: [
-            { type: 2, style: 3, label: '解除处罚', custom_id: `appeal:release:${a.id}`, disabled: true },
-            { type: 2, style: 4, label: '罪加一等', custom_id: `appeal:aggravate:${a.id}`, disabled: true },
-          ] }],
-        });
-      } catch (e) { console.error('编辑申诉消息失败：', e.message); }
+        if (p && result === 'RELEASE') p.status = 'REVOKED';
+        else if (p && result === 'AGGRAVATE' && p.expiresAt) p.expiresAt = new Date(Date.parse(p.expiresAt) + 24 * 3600 * 1000).toISOString();
+      } catch (e) { console.error('申诉结果应用失败：', e.message); }
+      a.status = 'CLOSED'; a.result = result; a.closedAt = new Date().toISOString(); a.votesRelease = t.release; a.votesAggravate = t.aggravate;
+      changed = true;
+      if (a.messageId) {
+        try {
+          const guild = await client.guilds.fetch(process.env.GUILD_ID);
+          const ch = await guild.channels.fetch(a.channelId);
+          const msg = await ch.messages.fetch(a.messageId);
+          const resultText = result === 'RELEASE' ? '解除处罚（申诉通过）' : result === 'AGGRAVATE' ? '罪加一等（原处罚 +1 天）' : '平票，维持原判';
+          await msg.edit({
+            content: [`处罚申诉：<@${a.appellantId}> 的申诉投票已结束`, `结果：${resultText}`, `票数：解除处罚 ${t.release} ： 罪加一等 ${t.aggravate}`].join('\n'),
+            components: [{ type: 1, components: [
+              { type: 2, style: 3, label: '解除处罚', custom_id: `appeal:release:${a.id}`, disabled: true },
+              { type: 2, style: 4, label: '罪加一等', custom_id: `appeal:aggravate:${a.id}`, disabled: true },
+            ] }],
+          });
+        } catch (e) { console.error('编辑申诉消息失败：', e.message); }
+      }
+      log(`申诉 #${a.id} 结算：${result}（解除 ${t.release} / 罪加一等 ${t.aggravate}）`);
     }
-    log(`申诉 #${a.id} 结算：${result}（解除 ${t.release} / 罪加一等 ${t.aggravate}）`);
+    if (changed) saveDb(db);
+  } finally {
+    appealsRunning = false;
   }
-  if (changed) saveDb(db);
 }
 
 async function grantAppeal(db, guild, userId, roleId) {
@@ -324,12 +350,17 @@ async function grantAppeal(db, guild, userId, roleId) {
   } catch (e) { console.error('授予申诉资格失败：', e.message); }
 }
 async function revokeAppeal(db, guild, userId, roleId) {
+  let removedOk = false;
   try {
     const m = await guild.members.fetch(userId).catch(() => null);
-    if (m && m.roles.cache.has(roleId)) await m.roles.remove(roleId).catch(() => {});
+    if (!m) removedOk = true;
+    else if (!m.roles.cache.has(roleId)) removedOk = true;
+    else {
+      try { await m.roles.remove(roleId); removedOk = true; }
+      catch (e) { console.error('移除申诉资格失败：', e.message); }
+    }
   } catch (e) { console.error('移除申诉资格失败：', e.message); }
-  db.appealGrants = (db.appealGrants || []).filter((x) => x !== userId);
-  saveDb(db);
+  if (removedOk) { db.appealGrants = (db.appealGrants || []).filter((x) => x !== userId); saveDb(db); }
 }
 function sameMonth(iso, now) { const d = new Date(iso); return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth(); }
 async function syncAppealRoles() {

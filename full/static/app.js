@@ -77,7 +77,7 @@ function typeBadge(type) {
 /** 单个处罚项文本（无 emoji） */
 function fmtItem(item) {
   const m = TYPE_META[item.type] ?? { label: item.type };
-  const name = item.type === 'CUSTOM' && item.label ? item.label : m.label;
+  const name = item.type === 'CUSTOM' && item.label ? esc(item.label) : m.label;
   let d = '';
   if (item.unit === 'PERMANENT') d = '（永久）';
   else if (item.duration && item.unit) d = ` ${item.duration}${UNIT_LABEL[item.unit] ?? item.unit}`;
@@ -206,7 +206,7 @@ function banCard(p) {
   const st = p.status;
   let timeLine;
   if (st === 'AUTO_ENDED') {
-    timeLine = `警告已于 ${fmtTime(p.expires_at)} 自动结束`;
+    timeLine = `已于 ${fmtTime(p.expires_at)} 自动结束`;
   } else if (st === 'EXPIRED') {
     timeLine = `已到期于 ${fmtTime(p.expires_at)}，等待管理员确认结束`;
   } else if (st === 'ENDED') {
@@ -247,7 +247,7 @@ function publicTimelineItem(x) {
   const st = x.status;
   let extra = '';
   if (st === 'AUTO_ENDED') {
-    extra = `<div class="tl-revoke" style="color:var(--orange)">${fmtTime(x.expires_at)} 警告到期自动结束</div>`;
+    extra = `<div class="tl-revoke" style="color:var(--orange)">${fmtTime(x.expires_at)} 到期自动结束</div>`;
   } else if (st === 'EXPIRED') {
     extra = `<div class="tl-revoke" style="color:var(--orange)">${fmtTime(x.expires_at)} 已到期，等待管理员确认结束</div>`;
   } else if (st === 'ENDED') {
@@ -416,7 +416,7 @@ function renderProfile(content) {
     const extraInfo = st === 'ENDED'
       ? `<div class="tl-revoke">${fmtTime(x.ended_at)} 由 ${esc(x.ended_by_name ?? '未知')} 确认结束</div>`
       : st === 'AUTO_ENDED'
-        ? `<div class="tl-revoke" style="color:var(--orange)">${fmtTime(x.expires_at)} 警告到期自动结束（无需确认）</div>`
+        ? `<div class="tl-revoke" style="color:var(--orange)">${fmtTime(x.expires_at)} 到期自动结束（无需确认）</div>`
         : st === 'EXPIRED'
           ? `<div class="tl-revoke" style="color:var(--orange)">${fmtTime(x.expires_at)} 已到期，等待管理员确认结束</div>`
           : st === 'REVOKED'

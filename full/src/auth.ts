@@ -8,18 +8,29 @@ const COOKIE_NAME = 'dsm_session';
 const STATE_COOKIE = 'dsm_oauth_state';
 const SESSION_TTL_SEC = 7 * 24 * 3600; // 7 天
 
-function b64urlEncode(s: string): string {
-  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+function bytesToB64url(bytes: Uint8Array): string {
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
-function b64urlDecode(s: string): string {
+function b64urlToBytes(s: string): Uint8Array {
   const pad = s.length % 4 === 0 ? '' : '='.repeat(4 - (s.length % 4));
-  return atob(s.replace(/-/g, '+').replace(/_/g, '/') + pad);
+  const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/') + pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+function b64urlEncodeText(s: string): string {
+  return bytesToB64url(new TextEncoder().encode(s));
+}
+function b64urlDecodeText(s: string): string {
+  return new TextDecoder().decode(b64urlToBytes(s));
 }
 
 async function sign(secret: string, data: string): Promise<string> {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(data));
-  return b64urlEncode(String.fromCharCode(...new Uint8Array(sig)));
+  return bytesToB64url(new Uint8Array(sig));
 }
 
 function signPayload(payload: SessionPayload, secret: string): Promise<string> {
@@ -27,7 +38,7 @@ function signPayload(payload: SessionPayload, secret: string): Promise<string> {
 }
 
 export async function makeSessionCookie(payload: SessionPayload, secret: string, secure = false): Promise<string> {
-  const body = b64urlEncode(JSON.stringify(payload));
+  const body = b64urlEncodeText(JSON.stringify(payload));
   const sig = await signPayload(payload, secret);
   const secureAttr = secure ? '; Secure' : '';
   return `${COOKIE_NAME}=${body}.${sig}; Path=/; HttpOnly; SameSite=Lax${secureAttr}; Max-Age=${SESSION_TTL_SEC}`;
@@ -69,7 +80,7 @@ async function parseSession(request: Request, env: Env): Promise<SessionPayload 
   const body = raw.slice(0, dot);
   const sig = raw.slice(dot + 1);
   try {
-    const payload = JSON.parse(b64urlDecode(body)) as SessionPayload;
+    const payload = JSON.parse(b64urlDecodeText(body)) as SessionPayload;
     const expected = await signPayload(payload, env.SESSION_SECRET);
     if (!timingSafeEqual(expected, sig)) {
       console.error('[auth] session signature mismatch');
@@ -120,7 +131,7 @@ function redirectUri(env: Env): string {
 function randomState(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
-  return b64urlEncode(String.fromCharCode(...bytes));
+  return bytesToB64url(bytes);
 }
 
 /** GET /api/auth/login → 302 跳转 Discord 授权页 */

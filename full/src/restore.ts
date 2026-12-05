@@ -10,17 +10,26 @@ export async function processDueRestores(env: Env): Promise<{ processed: number 
   for (const d of due) {
     const addRoles = (d.restore_roles || '').split(',').map((s) => s.trim()).filter(Boolean);
     const removeRole = d.added_role || '';
+    let failed = false;
     try {
       for (const roleId of addRoles) {
-        await addMemberRole(env.BOT_TOKEN, env.GUILD_ID, d.user_id, roleId);
+        const r = await addMemberRole(env.BOT_TOKEN, env.GUILD_ID, d.user_id, roleId);
+        // 404：成员/角色已不存在，视为无需恢复；其它失败保留待重试
+        if (!r.ok && r.status !== 404) failed = true;
       }
       if (removeRole) {
-        await removeMemberRole(env.BOT_TOKEN, env.GUILD_ID, d.user_id, removeRole);
+        const r = await removeMemberRole(env.BOT_TOKEN, env.GUILD_ID, d.user_id, removeRole);
+        if (!r.ok && r.status !== 404) failed = true;
       }
     } catch (e) {
+      failed = true;
       console.error('[restore] error for item', d.item_id, e);
     }
-    // 无论成功失败都标记，避免永久失败项被反复重试；失败会在日志中记录
+    if (failed) {
+      // 未全部成功：保留待处理，下次 Cron 重试（不标记完成）
+      console.error('[restore] incomplete, will retry: item', d.item_id);
+      continue;
+    }
     await markItemRestored(env.DB, d.item_id);
     processed++;
   }

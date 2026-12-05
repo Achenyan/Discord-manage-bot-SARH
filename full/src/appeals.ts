@@ -1,5 +1,5 @@
 /** 处罚申诉到期结算（由 Cron 定时触发）：统计票数、执行结果、编辑消息 */
-import { closeAppealRow, extendPunishmentOneDay, listDueAppeals, revokePunishment, tallyAppealVotes } from './db';
+import { claimAppeal, closeAppealRow, extendPunishmentOneDay, listDueAppeals, revokePunishment, tallyAppealVotes } from './db';
 import type { Env } from './types';
 
 const API = 'https://discord.com/api/v10';
@@ -8,6 +8,8 @@ export async function processDueAppeals(env: Env): Promise<{ processed: number }
   const due = await listDueAppeals(env.DB);
   let processed = 0;
   for (const a of due) {
+    // 原子认领，避免多个 Cron 并发重复结算
+    if (!(await claimAppeal(env.DB, a.id))) continue;
     const t = await tallyAppealVotes(env.DB, a.id);
     let result: string;
     if (t.release > t.aggravate) result = 'RELEASE';

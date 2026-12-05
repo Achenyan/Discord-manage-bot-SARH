@@ -1,4 +1,6 @@
 node_modules/
 .wrangler/
 *.log
+.dev.vars
+.env
 .DS_Store

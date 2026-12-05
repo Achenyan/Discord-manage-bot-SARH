@@ -1,5 +1,5 @@
 /** Worker 入口：路由分发（/api/* → API 处理，其余 → 静态资源） */
-import { handleCallback, handleLogin, handleLogout, handleMe, jsonError } from './auth';
+import { handleCallback, handleLogin, handleLogout, handleMe, getSession, jsonError } from './auth';
 import { handlePublicBans, handlePublicUser } from './api/public';
 import { handleBotStatus } from './api/bot';
 import { handleDiscordInteraction } from './interactions';
@@ -50,7 +50,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
   if (pathname === '/api/discord/interactions' && method === 'POST') {
     return handleDiscordInteraction(request, env, ctx);
   }
-  if (pathname === '/api/bot/setup' && method === 'GET') {
+  if (pathname === '/api/bot/setup' && (method === 'GET' || method === 'POST')) {
+    const sess = await getSession(request, env);
+    if (!sess.ok) return jsonError(sess.reason === 'unauthorized' ? 403 : 401, sess.reason === 'unauthorized' ? '无管理权限' : '未登录');
+    if (sess.moderator.role !== 'owner') return jsonError(403, '仅 owner 可初始化 Bot');
     return handleBotSetup(env);
   }
 

@@ -262,13 +262,14 @@ export async function endPunishment(
 ): Promise<Punishment | null> {
   const p = await getPunishment(db, id);
   if (!p || p.status !== 'ACTIVE') return null;
-  await db
+  const res = await db
     .prepare(
       `UPDATE punishments SET status = 'ENDED', ended_by = ?, ended_by_name = ?, ended_at = datetime('now')
-       WHERE id = ?`
+       WHERE id = ? AND status = 'ACTIVE'`
     )
     .bind(by.moderator_id, by.moderator_name, id)
     .run();
+  if ((res.meta.changes ?? 0) === 0) return null;
   return getPunishment(db, id);
 }
 
@@ -279,17 +280,21 @@ export async function revokePunishment(
 ): Promise<Punishment | null> {
   const p = await getPunishment(db, id);
   if (!p || p.status !== 'ACTIVE') return null;
-  await db
+  const res = await db
     .prepare(
       `UPDATE punishments SET status = 'REVOKED', revoked_by = ?, revoked_by_name = ?, revoked_at = datetime('now'), revoked_reason = ?
-       WHERE id = ?`
+       WHERE id = ? AND status = 'ACTIVE'`
     )
     .bind(by.moderator_id, by.moderator_name, by.reason, id)
     .run();
+  if ((res.meta.changes ?? 0) === 0) return null;
   return getPunishment(db, id);
 }
 
 export async function deletePunishment(db: D1Database, id: number): Promise<boolean> {
+  // 级联清理：申诉投票、申诉、明细
+  await db.prepare('DELETE FROM appeal_votes WHERE appeal_id IN (SELECT id FROM appeals WHERE punishment_id = ?)').bind(id).run();
+  await db.prepare('DELETE FROM appeals WHERE punishment_id = ?').bind(id).run();
   await db.prepare('DELETE FROM punishment_items WHERE punishment_id = ?').bind(id).run();
   const res = await db.prepare('DELETE FROM punishments WHERE id = ?').bind(id).run();
   return res.meta.changes > 0;
@@ -555,6 +560,7 @@ export async function listAppealablePunishments(db: D1Database, userId: string):
        FROM punishments p
        JOIN punishment_items i ON i.punishment_id = p.id
        WHERE p.user_id = ? AND p.status = 'ACTIVE'
+         AND (p.expires_at IS NULL OR p.expires_at > datetime('now'))
        GROUP BY p.id
        HAVING SUM(CASE WHEN i.type IN ('WARN','UNROLE') THEN 1 ELSE 0 END) > 0
        ORDER BY p.created_at DESC
@@ -633,6 +639,20 @@ export async function closeAppealRow(db: D1Database, id: number, result: string,
     .prepare("UPDATE appeals SET status = 'CLOSED', result = ?, votes_release = ?, votes_aggravate = ?, closed_at = datetime('now') WHERE id = ?")
     .bind(result, release, aggravate, id)
     .run();
+}
+
+/** 原子认领一条到期申诉，避免多个 Cron 重复结算；返回 true 表示本次认领成功 */
+export async function claimAppeal(db: D1Database, id: number): Promise<boolean> {
+  const res = await db
+    .prepare("UPDATE appeals SET status = 'PROCESSING' WHERE id = ? AND status = 'OPEN'")
+    .bind(id)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+export async function deleteAppeal(db: D1Database, id: number): Promise<void> {
+  await db.prepare('DELETE FROM appeal_votes WHERE appeal_id = ?').bind(id).run();
+  await db.prepare('DELETE FROM appeals WHERE id = ?').bind(id).run();
 }
 
 /** 罪加一等：原处罚到期时间 +1 天 */

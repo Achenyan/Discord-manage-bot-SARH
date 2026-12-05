@@ -96,3 +96,13 @@ export async function addMemberRole(
   if (!res.ok) console.error('[discord] addMemberRole failed:', res.status, roleId);
   return { ok: res.ok, status: res.status };
 }
+
+/** 读取成员当前身份组集合（读不到/不在服务器返回 null） */
+export async function getMemberRoles(botToken: string, guildId: string, userId: string): Promise<Set<string> | null> {
+  const res = await fetch(`${API}/guilds/${guildId}/members/${userId}`, {
+    headers: { Authorization: `Bot ${botToken}` },
+  });
+  if (!res.ok) return null;
+  const m = (await res.json()) as { roles?: string[] };
+  return new Set(m.roles || []);
+}

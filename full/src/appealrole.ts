@@ -16,8 +16,9 @@ export async function grantAppealRole(env: Env, cfg: BotConfig, userId: string):
 /** 立即移除申诉资格（发起申诉进入冷却时调用） */
 export async function revokeAppealRole(env: Env, cfg: BotConfig, userId: string): Promise<void> {
   if (!cfg.appeal_role_id || !env.BOT_TOKEN || !env.GUILD_ID || !ID_RE.test(userId)) return;
-  await removeMemberRole(env.BOT_TOKEN, env.GUILD_ID, userId, cfg.appeal_role_id);
-  await removeAppealGrant(env.DB, userId);
+  const r = await removeMemberRole(env.BOT_TOKEN, env.GUILD_ID, userId, cfg.appeal_role_id);
+  // 仅当确实移除成功（或成员已不存在 404）才清账，否则保留待下次对账重试
+  if (r.ok || r.status === 404) await removeAppealGrant(env.DB, userId);
 }
 
 /**
@@ -35,9 +36,11 @@ export async function syncAppealRoles(env: Env): Promise<{ added: number; remove
   let removed = 0;
   for (const userId of current) {
     if (!desired.has(userId)) {
-      await removeMemberRole(env.BOT_TOKEN, env.GUILD_ID, userId, roleId);
-      await removeAppealGrant(env.DB, userId);
-      removed++;
+      const r = await removeMemberRole(env.BOT_TOKEN, env.GUILD_ID, userId, roleId);
+      if (r.ok || r.status === 404) {
+        await removeAppealGrant(env.DB, userId);
+        removed++;
+      }
     }
   }
   for (const userId of desired) {

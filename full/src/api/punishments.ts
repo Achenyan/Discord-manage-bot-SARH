@@ -1,10 +1,10 @@
 /** 处罚记录 API：新增 / 列表 / 结束 / 撤销 / 删除（管理员） */
 import { getSession, json, jsonError } from '../auth';
-import { addAudit, deletePunishment, endPunishment, getPunishment, insertPunishment, listPunishments, recordUnroleRestorePlan, revokePunishment, upsertUser } from '../db';
+import { addAudit, deletePunishment, endPunishment, getBotConfig, getPunishment, insertPunishment, listPunishments, recordUnroleRestorePlan, revokePunishment, upsertUser } from '../db';
 import { durationText, itemsText, typeLabel } from '../labels';
 import { PUNISHMENT_TYPES } from '../types';
 import type { Env, Moderator, Punishment, PunishmentItem } from '../types';
-import { addMemberRole, removeMemberRole } from '../discord';
+import { addMemberRole, removeMemberRole, getMemberRoles } from '../discord';
 import { notifyPunishmentCreated, notifyPunishmentEnded, notifyPunishmentRevoked } from '../webhook';
 
 async function body<T>(request: Request): Promise<T> {
@@ -28,6 +28,9 @@ function validateItems(raw: unknown): { items?: PunishmentItem[]; error?: string
       label = String(it.label ?? '').trim();
       if (!label || label.length > 30) {
         return { error: '自定义处罚类型请填写名称（30 字以内）' };
+      }
+      if (/[<>]/.test(label)) {
+        return { error: '自定义处罚类型名称不能包含 < 或 >' };
       }
     }
     let duration: number | null = null;
@@ -92,21 +95,31 @@ async function applyUnroleActions(env: Env, p: Punishment, mod: Moderator): Prom
   }
   const botToken = env.BOT_TOKEN;
   const guildId = env.GUILD_ID;
+  const cfg = await getBotConfig(env.DB);
   const notes: string[] = [];
   const removedRoles: string[] = [];
   let addedRole: string | null = null;
+  // 执行前快照：只处理本次真正需要变更的身份组，避免到期恢复时误加/误删
+  const before = await getMemberRoles(botToken, guildId, p.user_id);
   for (const item of unroleItems) {
-    const removeRole = item.role_id || env.UNROLE_ROLE_ID;
-    const grantRole = item.grant_role_id || env.VIOLATOR_ROLE_ID;
-    if (removeRole) {
-      const r = await removeMemberRole(botToken, guildId, p.user_id, removeRole);
-      if (r.ok) { removedRoles.push(removeRole); notes.push(`移除角色 ${removeRole} 成功`); }
-      else notes.push(`移除角色 ${removeRole} 失败(${r.status})`);
+    const itemRoles = item.role_id
+      ? [item.role_id]
+      : [cfg.unrole_role_id, cfg.unrole_role_id2].filter(Boolean);
+    const rolesToRemove = itemRoles.length ? itemRoles : env.UNROLE_ROLE_ID ? [env.UNROLE_ROLE_ID] : [];
+    for (const rid of rolesToRemove) {
+      if (before && !before.has(rid)) { notes.push(`角色 ${rid} 本就不存在，跳过`); continue; }
+      const r = await removeMemberRole(botToken, guildId, p.user_id, rid);
+      if (r.ok) { removedRoles.push(rid); notes.push(`移除角色 ${rid} 成功`); }
+      else notes.push(`移除角色 ${rid} 失败(${r.status})`);
     }
+    const grantRole = item.grant_role_id || cfg.violator_role_id || env.VIOLATOR_ROLE_ID;
     if (grantRole) {
-      const r = await addMemberRole(botToken, guildId, p.user_id, grantRole);
-      if (r.ok) { addedRole = grantRole; notes.push(`添加违例者角色 ${grantRole} 成功`); }
-      else notes.push(`添加违例者角色 ${grantRole} 失败(${r.status})`);
+      if (before && before.has(grantRole)) { notes.push('违例者角色已存在，跳过'); }
+      else {
+        const r = await addMemberRole(botToken, guildId, p.user_id, grantRole);
+        if (r.ok) { addedRole = grantRole; notes.push(`添加违例者角色 ${grantRole} 成功`); }
+        else notes.push(`添加违例者角色 ${grantRole} 失败(${r.status})`);
+      }
     }
   }
   // 记录实际移除/添加结果，供到期/结束/撤销后自动恢复
@@ -248,6 +261,10 @@ export async function handleDelete(request: Request, env: Env, id: number): Prom
 
   const p = await getPunishment(env.DB, id);
   if (!p) return jsonError(404, '记录不存在');
+  const pendingRestore = (p.items || []).some((i) => i.type === 'UNROLE' && !i.restored_at);
+  if (p.status === 'ACTIVE' || pendingRestore) {
+    return jsonError(409, '该处罚仍生效或身份组尚未恢复，无法删除（请先结束/撤销并等待恢复）');
+  }
 
   await deletePunishment(env.DB, id);
   await addAudit(env.DB, {

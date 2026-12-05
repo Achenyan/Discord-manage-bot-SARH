@@ -2,6 +2,7 @@
 import {
   addAppealVote,
   addAudit,
+  deleteAppeal,
   getAppeal,
   getBotConfig,
   getOpenAppealForPunishment,
@@ -15,7 +16,7 @@ import {
   upsertUser,
   type BotConfig,
 } from './db';
-import { addMemberRole, removeMemberRole } from './discord';
+import { addMemberRole, removeMemberRole, getMemberRoles } from './discord';
 import { grantAppealRole, revokeAppealRole } from './appealrole';
 import type { Env, PunishmentItem } from './types';
 
@@ -90,7 +91,7 @@ async function hasPunishPermission(env: Env, interaction: any, cfg: BotConfig): 
   if (allowedRoleIds.size === 0) {
     const roles = await getGuildRoles(env);
     const modName = env.MOD_ROLE_NAME || '版主';
-    roles.filter((r) => r.name === modName || r.name.includes(modName)).forEach((r) => allowedRoleIds.add(r.id));
+    roles.filter((r) => r.name === modName).forEach((r) => allowedRoleIds.add(r.id));
   }
   return (member.roles || []).some((id: string) => allowedRoleIds.has(id));
 }
@@ -197,18 +198,24 @@ async function executeAction(env: Env, p: ReturnType<typeof parseOptions>, userI
       const removeRoles = [cfg.unrole_role_id, cfg.unrole_role_id2].filter(Boolean);
       if (removeRoles.length === 0 && env.UNROLE_ROLE_ID) removeRoles.push(env.UNROLE_ROLE_ID);
       const grantRole = cfg.violator_role_id || env.VIOLATOR_ROLE_ID;
+      // 先读取成员现有身份组做快照，只处理“本次真正需要变更”的项，避免到期恢复时误加/误删
+      const before = await getMemberRoles(t!, g!, userId);
       const removed: string[] = [];
       const notes: string[] = [];
       let addedRole: string | null = null;
       for (let i = 0; i < removeRoles.length; i++) {
+        if (before && !before.has(removeRoles[i])) { notes.push(`身份组${i + 1}本就不存在，跳过`); continue; }
         const r = await removeMemberRole(t!, g!, userId, removeRoles[i]);
         if (r.ok) { removed.push(removeRoles[i]); notes.push(`移除身份组${i + 1}成功`); }
         else notes.push(`移除身份组${i + 1}失败(${r.status})`);
       }
       if (grantRole) {
-        const r = await addMemberRole(t!, g!, userId, grantRole);
-        if (r.ok) { addedRole = grantRole; notes.push('添加违例者身份组成功'); }
-        else notes.push(`添加违例者身份组失败(${r.status})`);
+        if (before && before.has(grantRole)) { notes.push('违例者身份组已存在，跳过添加'); }
+        else {
+          const r = await addMemberRole(t!, g!, userId, grantRole);
+          if (r.ok) { addedRole = grantRole; notes.push('添加违例者身份组成功'); }
+          else notes.push(`添加违例者身份组失败(${r.status})`);
+        }
       }
       return { removedRoles: removed, addedRole, note: notes.join('，') || '未配置角色，仅记录' };
     }
@@ -233,12 +240,28 @@ async function processPunish(env: Env, interaction: any, p: ReturnType<typeof pa
 
   let actionNote = '';
   let actionRes: ActionResult | null = null;
+  let actionOk = false;
   try {
     actionRes = await executeAction(env, p, targetId, cfg);
     actionNote = actionRes.note;
+    actionOk = true;
   } catch (e) {
     actionNote = '执行失败：' + String(e);
     console.error('[interactions] action error:', e);
+  }
+
+  if (!actionOk) {
+    // Discord 执行失败：不写入生效记录、不发送留档，仅告知操作者
+    try {
+      await fetch(`${API}/webhooks/${appId}/${token}/messages/@original`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: `处罚执行失败，未生成处罚记录：${actionNote}` }),
+      });
+    } catch (e) {
+      console.error('[interactions] edit fail-response error:', e);
+    }
+    return;
   }
 
   let recordId: number | null = null;
@@ -377,6 +400,7 @@ async function handleAppealCommand(env: Env, interaction: any, cfg: BotConfig): 
   const p = await getPunishment(env.DB, pid);
   if (!p || p.user_id !== userId) return jsonResp(ephemeral('找不到属于你的该处罚记录'));
   if (p.status !== 'ACTIVE') return jsonResp(ephemeral('该处罚不在生效中，无法申诉'));
+  if (p.expires_at && Date.parse(p.expires_at.replace(' ', 'T') + 'Z') <= Date.now()) return jsonResp(ephemeral('该处罚已到期，无法申诉'));
   const hasType = (p.items || []).some((i) => i.type === 'WARN' || i.type === 'UNROLE');
   if (!hasType) return jsonResp(ephemeral('仅「警告」或「拔除身份组」处罚可申诉'));
   if (await hasAppealedThisMonth(env.DB, userId)) return jsonResp(ephemeral('你本月已使用过一次申诉，每月仅一次'));
@@ -408,8 +432,9 @@ async function handleAppealCommand(env: Env, interaction: any, cfg: BotConfig): 
     content,
     embeds,
     components: appealComponents(appealId),
-    allowed_mentions: { parse: ['users'] },
+    allowed_mentions: { parse: [], users: [userId] },
   };
+  let posted = false;
   try {
     const res = await fetch(`${API}/channels/${interaction.channel_id}/messages`, {
       method: 'POST',
@@ -419,11 +444,17 @@ async function handleAppealCommand(env: Env, interaction: any, cfg: BotConfig): 
     if (res.ok) {
       const m = (await res.json()) as { id: string };
       await setAppealMessage(env.DB, appealId, m.id);
+      posted = true;
     } else {
       console.error('[appeal] post message failed', res.status, await res.text().catch(() => ''));
     }
   } catch (e) {
     console.error('[appeal] post message error', e);
+  }
+  if (!posted) {
+    // 发布失败：回滚申诉，不消耗本月额度、不移除资格身份组
+    await deleteAppeal(env.DB, appealId).catch(() => {});
+    return jsonResp(ephemeral('申诉公投发布失败，请稍后重试（本次未消耗本月额度）'));
   }
   // 已发起申诉 → 进入本月冷却，移除申诉资格身份组
   await revokeAppealRole(env, cfg, userId);

@@ -31,6 +31,14 @@ function publicPunishmentView(p: Punishment) {
 }
 
 export async function handlePublicBans(request: Request, env: Env): Promise<Response> {
+  // 边缘缓存：同一完整 URL（含查询参数）缓存 20s，显著降低 D1 读压力
+  const cache = (globalThis as any).caches?.default as Cache | undefined;
+  if (cache) {
+    try {
+      const hit = await cache.match(request);
+      if (hit) return hit;
+    } catch { /* 本地/不支持时忽略 */ }
+  }
   const url = new URL(request.url);
   const q = url.searchParams.get('q')?.trim() ?? '';
   const type = url.searchParams.get('type') ?? undefined;
@@ -44,7 +52,14 @@ export async function handlePublicBans(request: Request, env: Env): Promise<Resp
     pageSize,
     excludeAutoWarn: true, // 已自动结束的过期警告不在公示栏显示
   });
-  return json({ items: items.map(publicPunishmentView), total, page, pageSize });
+  const payload = { items: items.map(publicPunishmentView), total, page, pageSize };
+  const response = new Response(JSON.stringify(payload), {
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=20' },
+  });
+  if (cache) {
+    try { await cache.put(request, response.clone()); } catch { /* ignore */ }
+  }
+  return response;
 }
 
 /** GET /api/public/users/:id → 某用户的公开处罚历史（公示栏点击用户查看） */

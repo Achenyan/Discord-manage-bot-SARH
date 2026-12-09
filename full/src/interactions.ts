@@ -19,6 +19,17 @@ import {
 import { addMemberRole, removeMemberRole, getMemberRoles, clearMemberTimeout, unbanMember } from './discord';
 import { grantAppealRole, revokeAppealRole } from './appealrole';
 import { storeEvidence } from './evidence';
+import {
+  doCheckin,
+  doLotteryBatch,
+  doPurchase,
+  getBalance,
+  getLedger,
+  getSeniorityConfig,
+  hasSeniorityPermission,
+  listShopItems,
+  type SeniorityConfig,
+} from './seniority';
 import type { Env, PunishmentItem } from './types';
 
 const API = 'https://discord.com/api/v10';
@@ -515,6 +526,203 @@ async function handleAppealVote(env: Env, interaction: any): Promise<Response> {
   return jsonResp(ephemeral(`投票成功：${choice === 'RELEASE' ? '解除处罚' : '罪加一等'}（当前 解除 ${t.release} ： 罪加一等 ${t.aggravate}）`));
 }
 
+// ---------- 资历系统：指令与交互 ----------
+async function patchOriginal(env: Env, interaction: any, content: string): Promise<void> {
+  try {
+    await fetch(`${API}/webhooks/${interaction.application_id}/${interaction.token}/messages/@original`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: content.slice(0, 1900) }),
+    });
+  } catch (e) {
+    console.error('[seniority] patch original error:', e);
+  }
+}
+async function postAnnounce(env: Env, channelId: string, content: string): Promise<void> {
+  if (!env.BOT_TOKEN || !channelId) return;
+  try {
+    await fetch(`${API}/channels/${channelId}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bot ${env.BOT_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: content.slice(0, 1900), allowed_mentions: { parse: ['users'] } }),
+    });
+  } catch (e) {
+    console.error('[seniority] announce error:', e);
+  }
+}
+function seniorityDeny(cfg: SeniorityConfig): Response {
+  if (!cfg.permission_role_id) {
+    return jsonResp(ephemeral('管理员尚未配置资历指令使用身份组，请先在后台「资历」页设置。'));
+  }
+  return jsonResp(ephemeral('你没有使用资历指令的权限（需要指定身份组）。'));
+}
+
+// ---------- 资历商店：分页列表 + 每商品购买按钮 ----------
+const SHOP_PAGE_SIZE = 5;
+
+/** 构造商店分页消息（供 /商店、翻页、购买后刷新复用） */
+async function buildShopMessage(env: Env, guildId: string, userId: string, page: number): Promise<{ embeds: any[]; components: any[] }> {
+  const all = await listShopItems(env.DB, guildId, true); // 仅启用，ORDER BY id ASC
+  const total = all.length;
+  const totalPages = Math.max(1, Math.ceil(total / SHOP_PAGE_SIZE));
+  let p = Number.isInteger(page) ? page : 0;
+  if (p < 0) p = 0;
+  if (p > totalPages - 1) p = totalPages - 1;
+  const start = p * SHOP_PAGE_SIZE;
+  const pageItems = all.slice(start, start + SHOP_PAGE_SIZE);
+  const balance = await getBalance(env.DB, guildId, userId);
+
+  const descLines = pageItems.map((i, idx) => {
+    const n = start + idx + 1;
+    const limit = i.per_user_limit == null ? '不限购' : `每人限购 ${i.per_user_limit}`;
+    const stock = i.stock == null ? '库存不限' : `库存 ${i.stock}`;
+    const role = i.role_id ? ` · 身份组 <@&${i.role_id}>` : '';
+    return `**${n}. ${i.name}**\n　价格：${i.price} 资历 · ${stock} · ${limit}${role}`;
+  });
+  const description = total === 0 ? '暂无可用商品' : descLines.join('\n\n');
+  const embeds = [{
+    title: '资历商店',
+    description: description.slice(0, 4000),
+    color: 0xd0c782,
+    footer: { text: `第 ${p + 1}/${totalPages} 页 · 你的资历：${balance}` },
+  }];
+
+  const components: any[] = [];
+  if (total > 0) {
+    pageItems.forEach((i, idx) => {
+      const n = start + idx + 1;
+      const label = `购买 ${n}：${i.name}`.slice(0, 80);
+      const row: any[] = [{ type: 2, style: 3, label, custom_id: `shop_buy:${i.id}:${p}`, disabled: i.stock != null && i.stock <= 0 }];
+      if (idx === pageItems.length - 1) {
+        row.push({ type: 2, style: 2, label: '上一页', custom_id: `shop_page:${p - 1}`, disabled: p <= 0 });
+        row.push({ type: 2, style: 2, label: '下一页', custom_id: `shop_page:${p + 1}`, disabled: p >= totalPages - 1 });
+      }
+      components.push({ type: 1, components: row });
+    });
+  }
+  return { embeds, components };
+}
+
+async function handleShopPage(env: Env, interaction: any): Promise<Response> {
+  const m = /^shop_page:(-?\d+)$/.exec(interaction.data?.custom_id || '');
+  if (!m) return jsonResp(ephemeral('未知操作'));
+  const page = parseInt(m[1], 10);
+  const guildId = interaction.guild_id || env.GUILD_ID || '';
+  const userId = interaction.member?.user?.id || interaction.user?.id;
+  const msg = await buildShopMessage(env, guildId, userId, page);
+  return jsonResp({ type: 7, data: { embeds: msg.embeds, components: msg.components } }); // UPDATE_MESSAGE
+}
+
+async function handleShopBuy(env: Env, interaction: any, ctx: ExecutionContext): Promise<Response> {
+  const m = /^shop_buy:(\d+):(-?\d+)$/.exec(interaction.data?.custom_id || '');
+  if (!m) return jsonResp(ephemeral('未知操作'));
+  const itemId = parseInt(m[1], 10);
+  const page = parseInt(m[2], 10);
+  const guildId = interaction.guild_id || env.GUILD_ID || '';
+  const userId = interaction.member?.user?.id || interaction.user?.id; // 购买人必须是点击者本人
+  if (!userId) return jsonResp(ephemeral('无法获取你的用户信息'));
+  const appId = interaction.application_id;
+  const token = interaction.token;
+
+  // 立即 ack（DEFERRED_UPDATE_MESSAGE），避免 3 秒超时；随后异步购买并刷新原消息
+  ctx.waitUntil(
+    (async () => {
+      let resultMsg = '';
+      let announce: string | null = null;
+      try {
+        const res = await doPurchase(env, guildId, userId, itemId);
+        resultMsg = res.message;
+        announce = res.announce ?? null;
+      } catch (e) {
+        console.error('[shop] purchase error:', e);
+        resultMsg = '购买处理失败，请稍后重试';
+      }
+      // 刷新当前页（编辑原消息；失败也刷新以清掉过期库存展示）
+      try {
+        const msg = await buildShopMessage(env, guildId, userId, page);
+        await fetch(`${API}/webhooks/${appId}/${token}/messages/@original`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ embeds: msg.embeds, components: msg.components }),
+        });
+      } catch (e) {
+        console.error('[shop] refresh error:', e);
+      }
+      // 仅购买者可见的结果
+      try {
+        await fetch(`${API}/webhooks/${appId}/${token}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: resultMsg.slice(0, 1900), flags: 64 }),
+        });
+      } catch (e) {
+        console.error('[shop] followup error:', e);
+      }
+      // 购买公告（仅成功且商品设为公告时）
+      if (announce) {
+        try {
+          const cfg = await getSeniorityConfig(env.DB, guildId);
+          if (cfg.announce_channel_id) await postAnnounce(env, cfg.announce_channel_id, announce);
+        } catch (e) {
+          console.error('[shop] announce error:', e);
+        }
+      }
+    })()
+  );
+  return jsonResp({ type: 6 }); // DEFERRED_UPDATE_MESSAGE
+}
+
+async function handleSeniorityCommand(env: Env, interaction: any, ctx: ExecutionContext, name: string, cfg: SeniorityConfig): Promise<Response> {
+  const guildId = interaction.guild_id || env.GUILD_ID || '';
+  const userId = interaction.member?.user?.id || interaction.user?.id;
+  if (!userId) return jsonResp(ephemeral('无法获取你的用户信息'));
+
+  if (name === '签到') {
+    const res = await doCheckin(env, guildId, userId);
+    return jsonResp(ephemeral(res.message));
+  }
+
+  if (name === '商店') {
+    const msg = await buildShopMessage(env, guildId, userId, 0);
+    // 保持该指令原有的私有属性（仅使用者可见）；分页/购买通过按钮在此消息上交互
+    return jsonResp({ type: 4, data: { embeds: msg.embeds, components: msg.components, flags: 64 } });
+  }
+
+  if (name === '资历') {
+    const bal = await getBalance(env.DB, guildId, userId);
+    const ledger = (await getLedger(env.DB, guildId, userId, 10)) as Array<{ delta: number; reason: string; balance_after: number }>;
+    const lines = ledger.map((l) => `${l.delta > 0 ? '+' : ''}${l.delta}　${l.reason}　（余额 ${l.balance_after}）`);
+    return jsonResp(ephemeral((`你的资历：${bal}\n最近明细：\n` + (lines.join('\n') || '（暂无）')).slice(0, 1900)));
+  }
+
+  if (name === '抽奖') {
+    const opts: any[] = interaction.data.options || [];
+    const rawCount = opts.find((o) => o.name === 'count')?.value;
+    let count = 1;
+    if (rawCount !== undefined && rawCount !== null) {
+      if (typeof rawCount !== 'number' || !Number.isInteger(rawCount) || rawCount < 1 || rawCount > 100) {
+        return jsonResp(ephemeral('抽奖次数须为 1-100 的整数'));
+      }
+      count = rawCount;
+    }
+    ctx.waitUntil(
+      (async () => {
+        const res = await doLotteryBatch(env, guildId, userId, count);
+        if (res.announces && res.announces.length && cfg.announce_channel_id) {
+          for (const a of res.announces) await postAnnounce(env, cfg.announce_channel_id, a);
+        }
+        await patchOriginal(env, interaction, res.message);
+      })().catch((e) => {
+        console.error('[seniority] lottery error:', e);
+        return patchOriginal(env, interaction, '抽奖处理异常，请稍后重试');
+      })
+    );
+    return jsonResp({ type: 5, data: { flags: 64 } });
+  }
+
+  return jsonResp(ephemeral('未支持的命令'));
+}
+
 // ---------- 入口 ----------
 export async function handleDiscordInteraction(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const body = await request.text();
@@ -531,10 +739,17 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx: 
   if (interaction.type === 1) return jsonResp({ type: 1 });
 
   // 自动补全（申诉记录选择）
-  if (interaction.type === 4) return await handleAppealAutocomplete(env, interaction);
+  if (interaction.type === 4) {
+    return await handleAppealAutocomplete(env, interaction);
+  }
 
-  // 按钮交互（申诉投票）
-  if (interaction.type === 3) return await handleAppealVote(env, interaction);
+  // 按钮交互：商店购买/翻页 或 申诉投票
+  if (interaction.type === 3) {
+    const cid = interaction.data?.custom_id || '';
+    if (cid.startsWith('shop_buy:')) return await handleShopBuy(env, interaction, ctx);
+    if (cid.startsWith('shop_page:')) return await handleShopPage(env, interaction);
+    return await handleAppealVote(env, interaction);
+  }
 
   if (interaction.type === 2 && interaction.data?.name === '处罚') {
     const cfg = await getBotConfig(env.DB);
@@ -551,6 +766,12 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx: 
   if (interaction.type === 2 && interaction.data?.name === '申诉') {
     const cfg = await getBotConfig(env.DB);
     return await handleAppealCommand(env, interaction, cfg);
+  }
+
+  if (interaction.type === 2 && ['签到', '抽奖', '商店', '资历'].includes(interaction.data?.name)) {
+    const cfg = await getSeniorityConfig(env.DB, interaction.guild_id || env.GUILD_ID || '');
+    if (!(await hasSeniorityPermission(env, interaction, cfg))) return seniorityDeny(cfg);
+    return await handleSeniorityCommand(env, interaction, ctx, interaction.data.name, cfg);
   }
 
   return jsonResp(ephemeral('未支持的命令'));

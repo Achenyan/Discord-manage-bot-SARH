@@ -9,6 +9,20 @@ import { processDueRestores } from './restore';
 import { processDueAppeals } from './appeals';
 import { syncAppealRoles } from './appealrole';
 import { serveEvidence } from './evidence';
+import { processDueSeniorityGrants } from './seniority';
+import {
+  handleGetConfig as handleSeniorityConfig,
+  handleSaveConfig as handleSeniorityConfigSave,
+  handleSavePrize,
+  handleDeletePrize,
+  handleSaveItem,
+  handleDeleteItem,
+  handleAccounts as handleSeniorityAccounts,
+  handleLedger as handleSeniorityLedger,
+  handlePending as handleSeniorityPending,
+  handleRetryPending as handleSeniorityRetryPending,
+  handleTestGrant as handleSeniorityTestGrant,
+} from './api/seniority';
 import { handleCreate as handlePunishmentCreate, handleDelete as handlePunishmentDelete, handleEnd, handleList as handlePunishmentList, handleRevoke } from './api/punishments';
 import { handleProfile, handleSearch } from './api/users';
 import { handleAdd as handleModeratorAdd, handleList as handleModeratorList, handleRemove as handleModeratorRemove } from './api/moderators';
@@ -50,6 +64,7 @@ export default {
     ctx.waitUntil(processDueRestores(env).catch((e) => console.error('scheduled restore error:', e)));
     ctx.waitUntil(processDueAppeals(env).catch((e) => console.error('scheduled appeal error:', e)));
     ctx.waitUntil(syncAppealRoles(env).catch((e) => console.error('scheduled appeal-role sync error:', e)));
+    ctx.waitUntil(processDueSeniorityGrants(env).catch((e) => console.error('scheduled seniority grant expiry error:', e)));
   },
 } satisfies ExportedHandler<Env>;
 
@@ -132,6 +147,24 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
     if (method === 'GET') return handleGetSettings(request, env);
     if (method === 'PUT' || method === 'POST') return handleSaveSettings(request, env);
   }
+
+  // ---- 资历系统 ----
+  if (pathname === '/api/seniority/config') {
+    if (method === 'GET') return handleSeniorityConfig(request, env);
+    if (method === 'PUT' || method === 'POST') return handleSeniorityConfigSave(request, env);
+  }
+  if (pathname === '/api/seniority/prizes' && method === 'POST') return handleSavePrize(request, env);
+  const prizeDelMatch = pathname.match(/^\/api\/seniority\/prizes\/(\d+)$/);
+  if (prizeDelMatch && method === 'DELETE') return handleDeletePrize(request, env, Number(prizeDelMatch[1]));
+  if (pathname === '/api/seniority/items' && method === 'POST') return handleSaveItem(request, env);
+  const itemDelMatch = pathname.match(/^\/api\/seniority\/items\/(\d+)$/);
+  if (itemDelMatch && method === 'DELETE') return handleDeleteItem(request, env, Number(itemDelMatch[1]));
+  if (pathname === '/api/seniority/accounts' && method === 'GET') return handleSeniorityAccounts(request, env);
+  if (pathname === '/api/seniority/ledger' && method === 'GET') return handleSeniorityLedger(request, env);
+  if (pathname === '/api/seniority/pending' && method === 'GET') return handleSeniorityPending(request, env);
+  const pendingRetryMatch = pathname.match(/^\/api\/seniority\/pending\/(\d+)\/retry$/);
+  if (pendingRetryMatch && method === 'POST') return handleSeniorityRetryPending(request, env, Number(pendingRetryMatch[1]));
+  if (pathname === '/api/seniority/test-grant' && method === 'POST') return handleSeniorityTestGrant(request, env);
 
   return jsonError(404, '接口不存在');
 }

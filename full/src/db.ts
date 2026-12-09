@@ -8,6 +8,23 @@ export function utcNow(): string {
   return new Date().toISOString().slice(0, 19).replace('T', ' ');
 }
 
+/**
+ * 截断字符串，使 LIKE 模式 (%...%) 的 UTF-8 字节数不超过 48（D1 限制 LIKE 模式 ≤50 字节）。
+ * 中文按 3 字节计，避免长搜索词导致查询报错。
+ */
+function clampForLike(q: string): string {
+  let out = '';
+  let bytes = 0;
+  for (const ch of q) {
+    const cp = ch.codePointAt(0) ?? 0;
+    const b = cp > 0xffff ? 4 : cp > 0x7ff ? 3 : cp > 0x7f ? 2 : 1;
+    if (bytes + b > 48) break;
+    out += ch;
+    bytes += b;
+  }
+  return out;
+}
+
 /** 计算记录到期时间：取所有处罚项时长的最大值；存在 PERMANENT 或全部无时长 → 永不到期 */
 export function calcExpiresAt(createdAt: string, items: PunishmentItem[]): string | null {
   if (items.some((i) => i.unit === 'PERMANENT')) return null;
@@ -98,8 +115,8 @@ async function attachItems(db: D1Database, punishments: Punishment[]): Promise<v
   const byPunishment = new Map<number, PunishmentItem[]>();
   const ids = punishments.map((p) => p.id);
   // 分块查询，避免 SQLite 参数上限
-  for (let i = 0; i < ids.length; i += 200) {
-    const chunk = ids.slice(i, i + 200);
+  for (let i = 0; i < ids.length; i += 90) {
+    const chunk = ids.slice(i, i + 90);
     const placeholders = chunk.map(() => '?').join(',');
     const rows = await db
       .prepare(`SELECT * FROM punishment_items WHERE punishment_id IN (${placeholders}) ORDER BY id ASC`)
@@ -230,8 +247,9 @@ export async function listPunishments(
     args.push(f.moderatorId);
   }
   if (f.q) {
+    const lq = `%${clampForLike(f.q)}%`;
     where.push('(p.user_name LIKE ? OR p.user_id LIKE ?)');
-    args.push(`%${f.q}%`, `%${f.q}%`);
+    args.push(lq, lq);
   }
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const offset = (f.page - 1) * f.pageSize;
@@ -322,7 +340,7 @@ export interface UserSummary {
 
 /** 搜索：出现过处罚记录的用户（按用户名/ID 模糊匹配） */
 export async function searchUsers(db: D1Database, q: string, page: number, pageSize: number) {
-  const like = `%${q}%`;
+  const like = `%${clampForLike(q)}%`;
   const offset = (page - 1) * pageSize;
   const [list, total] = await Promise.all([
     db

@@ -1,8 +1,7 @@
-/** Bot 初始化：注册 /处罚 指令 + 设置交互端点 URL */
+/** Bot 初始化：注册全部服务器指令 + 设置交互端点 URL（含回读校验） */
 import { json } from './auth';
+import { discordApi } from './discord';
 import type { Env } from './types';
-
-const API = 'https://discord.com/api/v10';
 
 /** /处罚 指令定义 */
 export const PUNISH_COMMAND = {
@@ -44,33 +43,92 @@ export const APPEAL_COMMAND = {
   ],
 };
 
-/** GET /api/bot/setup —— 注册 guild 指令并设置交互端点（幂等，可重复调用） */
+/** /签到 指令定义 */
+export const CHECKIN_COMMAND = {
+  name: '签到',
+  description: '每日签到领取资历（自然日刷新）',
+  options: [],
+};
+
+/** /抽奖 指令定义（可选抽奖次数 1-100，默认 1） */
+export const LOTTERY_COMMAND = {
+  name: '抽奖',
+  description: '消耗资历抽取奖励身份组（可选抽奖次数 1-100）',
+  options: [
+    { name: 'count', description: '抽奖次数（1-100，不填默认为 1）', type: 4, required: false, min_value: 1, max_value: 100 },
+  ],
+};
+
+/** /商店 指令定义（浏览并购买，购买按钮内嵌于商店消息） */
+export const SHOP_COMMAND = {
+  name: '商店',
+  description: '浏览并购买资历商店商品（每页 5 个商品）',
+  options: [],
+};
+
+/** /资历 指令定义 */
+export const BALANCE_COMMAND = {
+  name: '资历',
+  description: '查询自己的资历余额与最近明细',
+  options: [],
+};
+
+/** 统一的指令注册清单（Guild 级全量 PUT 使用；勿在此清单外单独注册，否则会被全量覆盖） */
+export const BOT_COMMANDS = [
+  PUNISH_COMMAND,
+  APPEAL_COMMAND,
+  CHECKIN_COMMAND,
+  LOTTERY_COMMAND,
+  SHOP_COMMAND,
+  BALANCE_COMMAND,
+];
+
+/** GET /api/bot/setup —— 注册 guild 指令并设置交互端点（幂等，可重复调用；PUT 后用回读结果校验） */
 export async function handleBotSetup(env: Env): Promise<Response> {
   if (!env.BOT_TOKEN || !env.GUILD_ID) {
     return json({ ok: false, error: 'BOT_TOKEN 或 GUILD_ID 未配置' });
   }
-  const auth = { Authorization: `Bot ${env.BOT_TOKEN}` };
-  const appRes = await fetch(`${API}/applications/@me`, { headers: auth });
+  const appRes = await discordApi('GET', '/applications/@me', { botToken: env.BOT_TOKEN });
   if (!appRes.ok) return json({ ok: false, error: '获取应用信息失败 ' + appRes.status });
   const app = (await appRes.json()) as { id: string; verify_key?: string };
   const appId = app.id;
   const origin = env.ORIGIN ?? 'https://fs.achenyan.xyz';
   const endpoint = `${origin}/api/discord/interactions`;
+  const expectedCommands = BOT_COMMANDS.map((c) => c.name);
 
-  // 1) 注册 guild 指令（即时生效）
-  const putRes = await fetch(`${API}/applications/${appId}/guilds/${env.GUILD_ID}/commands`, {
-    method: 'PUT',
-    headers: { ...auth, 'Content-Type': 'application/json' },
-    body: JSON.stringify([PUNISH_COMMAND, APPEAL_COMMAND]),
+  // 1) Guild 级全量 PUT 注册（会覆盖该应用在本服务器的指令集合，故清单必须完整）
+  const putRes = await discordApi('PUT', `/applications/${appId}/guilds/${env.GUILD_ID}/commands`, {
+    botToken: env.BOT_TOKEN,
+    body: BOT_COMMANDS,
   });
-  const putBody = putRes.ok ? await putRes.json().catch(() => null) : await putRes.text().catch(() => '');
-  const commandIds = Array.isArray(putBody) ? (putBody as any[]).map((c) => ({ id: c.id, name: c.name })) : null;
+  const putBody: unknown = putRes.ok ? await putRes.json().catch(() => null) : await putRes.text().catch(() => '');
 
-  // 2) 设置 interactions endpoint URL（Discord 会立刻发 PING 校验）
-  const patchRes = await fetch(`${API}/applications/@me`, {
-    method: 'PATCH',
-    headers: { ...auth, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ interactions_endpoint_url: endpoint }),
+  // 2) 以 Discord 回读为准，计算缺失与是否同步完成
+  let commands: { id: string; name: string }[] | null = null;
+  let missingCommands: string[] = expectedCommands.slice();
+  let commandsSynced = false;
+  let commandStatus = putRes.status;
+  let commandVerifyError: string | null = null;
+  try {
+    const getRes = await discordApi('GET', `/applications/${appId}/guilds/${env.GUILD_ID}/commands`, { botToken: env.BOT_TOKEN });
+    commandStatus = getRes.status;
+    if (getRes.ok) {
+      const list = (await getRes.json()) as { id: string; name: string }[];
+      commands = list.map((c) => ({ id: c.id, name: c.name }));
+      const names = new Set(list.map((c) => c.name));
+      missingCommands = expectedCommands.filter((n) => !names.has(n));
+      commandsSynced = putRes.ok && missingCommands.length === 0;
+    } else {
+      commandVerifyError = await getRes.text().catch(() => '');
+    }
+  } catch (e) {
+    commandVerifyError = String(e);
+  }
+
+  // 3) 设置 interactions endpoint URL（Discord 会立刻发 PING 校验）
+  const patchRes = await discordApi('PATCH', '/applications/@me', {
+    botToken: env.BOT_TOKEN,
+    body: { interactions_endpoint_url: endpoint },
   });
   const patchErr = patchRes.ok ? null : await patchRes.text().catch(() => '');
 
@@ -80,8 +138,14 @@ export async function handleBotSetup(env: Env): Promise<Response> {
     endpoint,
     verifyKeyPresent: !!app.verify_key,
     commandOk: putRes.ok,
-    commands: commandIds,
+    commands,
     commandError: putRes.ok ? null : putBody,
+    // 诊断字段（新增）：以回读结果判断是否真正同步
+    commandsSynced,
+    expectedCommands,
+    missingCommands,
+    commandStatus,
+    commandVerifyError,
     endpointOk: patchRes.ok,
     endpointError: patchErr,
   });

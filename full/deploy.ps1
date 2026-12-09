@@ -1,4 +1,4 @@
-# 一键部署脚本（应用远程 D1 迁移 v3→v8 + 发布 Worker）
+# 一键部署脚本（应用远程 D1 迁移 v3→v13 + 发布 Worker）
 # 前提：已通过 `wrangler login` 或设置 $env:CLOUDFLARE_API_TOKEN 完成认证
 $ErrorActionPreference = 'Continue'
 Push-Location $PSScriptRoot
@@ -10,12 +10,28 @@ $migrations = @(
   'migration-v5-unrole-restore.sql',
   'migration-v6-appeals.sql',
   'migration-v7-appeal-role.sql',
-  'migration-v8-appeal-multi-evidence.sql'
+  'migration-v8-appeal-multi-evidence.sql',
+  'migration-v9-db-performance.sql',
+  'migration-v10-seniority.sql',
+  'migration-v11-lottery-blank-prize.sql',
+  'migration-v12-seniority-test-mode.sql',
+  'migration-v13-checkin-rewards.sql'
 )
 foreach ($m in $migrations) {
   Write-Host "== 应用迁移 $m =="
-  & node $w d1 execute discord-manage-db --remote --file=$m
-  Write-Host '（若提示 duplicate / already exists 表示已迁移过，可忽略）'
+  & node $w d1 execute discord-manage-db --remote --file=$m 2>&1 | Tee-Object -Variable out | Out-Host
+  $code = $LASTEXITCODE
+  if ($code -ne 0) {
+    $text = ($out | Out-String)
+    # 仅「重复对象/已存在」类错误可忽略；其余必须停止，绝不带病部署
+    if ($text -match 'duplicate' -or $text -match 'already exists') {
+      Write-Host "（$m 提示重复对象，视为已迁移，继续）"
+    } else {
+      Write-Host "迁移 $m 失败（退出码 $code），已中止后续部署。"
+      Pop-Location
+      exit $code
+    }
+  }
 }
 
 Write-Host '== 发布 Worker =='

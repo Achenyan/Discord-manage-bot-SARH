@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS punishments (
 );
 CREATE INDEX IF NOT EXISTS idx_punishments_user    ON punishments(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_punishments_created ON punishments(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_punishments_status  ON punishments(status);
+CREATE INDEX IF NOT EXISTS idx_punishments_status_expires ON punishments(status, expires_at);
 
 -- 处罚项（一条记录下的多个类型，各自带时长）
 -- type: KICK 踢出 / WARN 警告 / MUTE 禁言 / UNROLE 拔除身份组 / CUSTOM 自定义
@@ -125,3 +127,131 @@ CREATE TABLE IF NOT EXISTS appeal_role_grants (
   user_id    TEXT PRIMARY KEY,
   granted_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- ============================================================
+-- v10：资历系统（签到 / 抽奖 / 商店 / 身份组发放与到期）
+-- ============================================================
+
+-- 资历账户（每人每服一行）
+CREATE TABLE IF NOT EXISTS seniority_accounts (
+  guild_id     TEXT NOT NULL,
+  user_id      TEXT NOT NULL,
+  balance      INTEGER NOT NULL DEFAULT 0,
+  total_earned INTEGER NOT NULL DEFAULT 0,
+  first_checkin_claimed INTEGER NOT NULL DEFAULT 0,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (guild_id, user_id)
+);
+
+-- 资历流水
+CREATE TABLE IF NOT EXISTS seniority_ledger (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id      TEXT NOT NULL,
+  user_id       TEXT NOT NULL,
+  delta         INTEGER NOT NULL,
+  balance_after INTEGER NOT NULL,
+  reason        TEXT NOT NULL,
+  ref_type      TEXT,
+  ref_id        TEXT,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_seniority_ledger_user ON seniority_ledger(guild_id, user_id, id DESC);
+
+-- 签到记录（业务日期按配置时区计算，唯一键保证自然日只签一次）
+CREATE TABLE IF NOT EXISTS seniority_checkin (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id     TEXT NOT NULL,
+  user_id      TEXT NOT NULL,
+  checkin_date TEXT NOT NULL,
+  amount       INTEGER NOT NULL,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (guild_id, user_id, checkin_date)
+);
+
+-- 资历系统全局配置
+CREATE TABLE IF NOT EXISTS seniority_config (
+  guild_id             TEXT PRIMARY KEY,
+  permission_role_id   TEXT,
+  checkin_amount       INTEGER NOT NULL DEFAULT 1,
+  timezone             TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+  lottery_cost         INTEGER NOT NULL DEFAULT 2,
+  announce_channel_id  TEXT,
+  test_mode            INTEGER NOT NULL DEFAULT 0,
+  first_checkin_reward INTEGER NOT NULL DEFAULT 0,
+  activity_checkin_reward INTEGER NOT NULL DEFAULT 0,
+  activity_name        TEXT NOT NULL DEFAULT '',
+  activity_blessing    TEXT NOT NULL DEFAULT '',
+  activity_start       INTEGER,
+  activity_end         INTEGER,
+  updated_at           TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 抽奖奖品（role_id 允许为空：留空即“未中奖”，不发放身份组）
+CREATE TABLE IF NOT EXISTS seniority_lottery_prizes (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id         TEXT NOT NULL,
+  name             TEXT NOT NULL,
+  role_id          TEXT,
+  weight           INTEGER NOT NULL DEFAULT 1,
+  duration_minutes INTEGER,
+  announce         INTEGER NOT NULL DEFAULT 0,
+  enabled          INTEGER NOT NULL DEFAULT 1,
+  created_at       TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 商店商品
+CREATE TABLE IF NOT EXISTS seniority_shop_items (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id         TEXT NOT NULL,
+  name             TEXT NOT NULL,
+  price            INTEGER NOT NULL,
+  role_id          TEXT NOT NULL,
+  duration_minutes INTEGER,
+  per_user_limit   INTEGER,
+  stock            INTEGER,
+  announce         INTEGER NOT NULL DEFAULT 0,
+  enabled          INTEGER NOT NULL DEFAULT 1,
+  created_at       TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 已发身份组台账（同名叠加时长与到期自动移除）
+CREATE TABLE IF NOT EXISTS seniority_grants (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id         TEXT NOT NULL,
+  user_id          TEXT NOT NULL,
+  role_id          TEXT NOT NULL,
+  source           TEXT NOT NULL,
+  duration_minutes INTEGER,
+  expires_at       TEXT,
+  status           TEXT NOT NULL DEFAULT 'ACTIVE',
+  created_at       TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_seniority_grants_due ON seniority_grants(status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_seniority_grants_user_role ON seniority_grants(guild_id, user_id, role_id, status);
+
+-- 商店购买记录
+CREATE TABLE IF NOT EXISTS seniority_redemptions (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id   TEXT NOT NULL,
+  user_id    TEXT NOT NULL,
+  item_id    INTEGER NOT NULL,
+  cost       INTEGER NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'DONE',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_seniority_redemptions_user ON seniority_redemptions(guild_id, user_id, item_id);
+
+-- 发放失败待办
+CREATE TABLE IF NOT EXISTS seniority_pending_grants (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id    TEXT NOT NULL,
+  user_id     TEXT NOT NULL,
+  role_id     TEXT NOT NULL,
+  source      TEXT NOT NULL,
+  detail      TEXT,
+  status      TEXT NOT NULL DEFAULT 'PENDING',
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_seniority_pending_status ON seniority_pending_grants(guild_id, status, id DESC);

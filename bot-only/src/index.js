@@ -192,11 +192,23 @@ client.on('interactionCreate', async (interaction) => {
 
     const site = process.env.SITE_URL || '';
     const typeDuration = type === '封禁' ? '封禁' : `${type}${days > 0 ? ` ${days}天` : ''}`;
-    const content = `处罚留档：<@${user.id}> 因${reason}，${typeDuration}，望各位引以为戒，具体处罚请打开[处罚公示栏](${site})查看\n本处罚操作人：<@${interaction.user.id}>`;
-    const payload = { content, allowedMentions: { parse: ['users'] } };
+    const content = [
+      `**处罚公示**`,
+      `被处罚人：<@${user.id}>`,
+      `处罚种类：${typeDuration}`,
+      `原因：${reason}`,
+      `本处罚操作人：<@${interaction.user.id}>`,
+      `望各位引以为戒，具体请打开[处罚公示栏](${site})查看`,
+      `图片留证：${image ? '' : '（无）'}`,
+    ].join('\n');
+    const payload = { content, allowedMentions: { parse: [], users: [user.id, interaction.user.id] } };
     if (image) payload.embeds = [{ image: { url: image.url } }];
     let archived = false;
-    try { await interaction.channel.send(payload); archived = true; } catch (e) { console.error('发送留档失败：', e.message); }
+    try {
+      const targetChannel = roles.archiveChannelId ? await client.channels.fetch(roles.archiveChannelId) : interaction.channel;
+      await targetChannel.send(payload);
+      archived = true;
+    } catch (e) { console.error('发送留档失败：', e.message); }
     return interaction.editReply({ content: `已对 <@${user.id}> 执行【${typeDuration}】：${result.note}${result.removedRoles.length ? `；已移除 ${result.removedRoles.length} 个身份组` : ''}${archived ? '；已发送留档' : ''}` });
   }
 

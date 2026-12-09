@@ -4,5 +4,6 @@
   "removeRoleIds": ["", ""],
   "violatorRoleId": "",
   "appealChannelId": "",
-  "appealRoleId": ""
+  "appealRoleId": "",
+  "archiveChannelId": ""
 }

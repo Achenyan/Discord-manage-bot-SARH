@@ -231,6 +231,7 @@ async function processPunish(env: Env, interaction: any, p: ReturnType<typeof pa
   const appId = interaction.application_id;
   const token = interaction.token;
   const channelId = interaction.channel_id;
+  const archiveChannel = cfg.archive_channel_id || channelId; // 处罚公示统一发到留档频道
   const actor = interaction.member?.user || {};
   const actorId = actor.id ?? '0';
   const actorName = interaction.member?.nick || actor.global_name || actor.username || '未知管理员';
@@ -300,11 +301,19 @@ async function processPunish(env: Env, interaction: any, p: ReturnType<typeof pa
   let archiveOk = false;
   try {
     const origin = env.ORIGIN ?? 'https://fs.achenyan.xyz';
-    const typeDuration = `${p.type}${p.type === '封禁' ? '' : p.durationText || ''}`;
-    const content = `处罚留档：<@${targetId}> 因${p.reason || '（无）'}，${typeDuration}，望各位引以为戒，具体处罚请打开[处罚公示栏](${origin})查看\n本处罚操作人：<@${actorId}>`;
-    const body: any = { content, allowed_mentions: { parse: ['users'] } };
+    const typeDuration = `${p.type}${p.type === '封禁' ? '' : (p.durationText ? ' ' + p.durationText : '')}`;
+    const content = [
+      `**处罚公示**`,
+      `被处罚人：<@${targetId}>`,
+      `处罚种类：${typeDuration}`,
+      `原因：${p.reason || '（无）'}`,
+      `本处罚操作人：<@${actorId}>`,
+      `望各位引以为戒，具体请打开[处罚公示栏](${origin})查看`,
+      `图片留证：${p.imageUrl ? '' : '（无）'}`,
+    ].join('\n');
+    const body: any = { content, allowed_mentions: { parse: [], users: [targetId, actorId] } };
     if (p.imageUrl) body.embeds = [{ image: { url: p.imageUrl } }];
-    const res = await fetch(`${API}/channels/${channelId}/messages`, {
+    const res = await fetch(`${API}/channels/${archiveChannel}/messages`, {
       method: 'POST',
       headers: { Authorization: `Bot ${env.BOT_TOKEN}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

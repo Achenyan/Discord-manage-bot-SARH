@@ -448,9 +448,11 @@ export interface BotConfig {
   appeal_channel_id: string;
   /** 申诉资格身份组 ID：处罚(警告/拔除身份组)时自动授予，申诉后/处罚失效时移除 */
   appeal_role_id: string;
+  /** 留档频道 ID：处罚公示消息统一发送到此频道（不填则发到指令所在频道） */
+  archive_channel_id: string;
 }
 
-const BOT_CONFIG_KEYS: (keyof BotConfig)[] = ['admin_role_id', 'mod_role_id', 'unrole_role_id', 'unrole_role_id2', 'violator_role_id', 'appeal_channel_id', 'appeal_role_id'];
+const BOT_CONFIG_KEYS: (keyof BotConfig)[] = ['admin_role_id', 'mod_role_id', 'unrole_role_id', 'unrole_role_id2', 'violator_role_id', 'appeal_channel_id', 'appeal_role_id', 'archive_channel_id'];
 
 export async function getBotConfig(db: D1Database): Promise<BotConfig> {
   const rows = await db.prepare('SELECT key, value FROM bot_config').all<{ key: string; value: string }>();
@@ -464,6 +466,7 @@ export async function getBotConfig(db: D1Database): Promise<BotConfig> {
     violator_role_id: map.violator_role_id ?? '',
     appeal_channel_id: map.appeal_channel_id ?? '',
     appeal_role_id: map.appeal_role_id ?? '',
+    archive_channel_id: map.archive_channel_id ?? '',
   };
 }
 

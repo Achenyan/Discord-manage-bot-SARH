@@ -202,6 +202,32 @@ async function loadPublic() {
     listEl.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
   }
 }
+function reasonCell(reason) {
+  return esc(String(reason ?? ''));
+}
+function openPunishDetail(id) {
+  const pool = [];
+  if (state.recordsItems) pool.push(...state.recordsItems);
+  if (state.profile && state.profile.punishments) pool.push(...state.profile.punishments);
+  const x = pool.find((p) => p.id === id);
+  if (!x) { toast('未找到该处罚记录', 'err'); return; }
+  const st = x.eff_status ?? x.status;
+  const row = (k, v) => `<div class="detail-row"><span class="detail-k">${k}</span><span class="detail-v">${v}</span></div>`;
+  openModal(`
+    <h3>处罚详情 #${x.id}</h3>
+    <div class="detail-list">
+      ${row('被处罚人', `${esc(x.user_name)}（${esc(x.user_id)}）`)}
+      ${row('处罚种类', itemsBadges(x.items))}
+      ${row('原因', esc(x.reason))}
+      ${row('状态', statusBadge(st))}
+      ${row('操作人', esc(x.moderator_name))}
+      ${row('记录时间', fmtTime(x.created_at))}
+      ${row('到期时间', x.expires_at ? fmtTime(x.expires_at) : '永久 / 无')}
+      ${x.ended_at ? row('结束', `${fmtTime(x.ended_at)} 由 ${esc(x.ended_by_name ?? '未知')}`) : ''}
+      ${x.revoked_at ? row('撤销', `${fmtTime(x.revoked_at)} 由 ${esc(x.revoked_by_name ?? '未知')}${x.revoked_reason ? '（' + esc(x.revoked_reason) + '）' : ''}`) : ''}
+    </div>
+    <div class="modal-actions"><button class="btn" onclick="closeModal()">关闭</button></div>`);
+}
 function banCard(p) {
   const st = p.status;
   let timeLine;
@@ -220,15 +246,18 @@ function banCard(p) {
     <div class="ban-card clickable" data-user-id="${esc(p.user_id)}" title="点击查看该用户全部处罚记录">
       <div class="avatar">${avatarHtml(p)}</div>
       <div class="ban-main">
-        <div>
+        <div class="ban-head">
           <span class="ban-name">${esc(p.user_name)}</span>
           <span class="ban-id">${esc(p.user_id)}</span>
         </div>
         <div class="ban-items">${itemsBadges(p.items)}</div>
-        <div class="ban-reason">原因：${esc(p.reason)}</div>
-        <div class="ban-meta">${timeLine} · 操作人：${esc(p.moderator_name)}</div>
+        <div class="ban-reason reason-clamp" data-tip="${esc(p.reason)}">原因：${esc(p.reason)}</div>
+        <div class="ban-meta">${timeLine}</div>
       </div>
-      <div class="ban-right">${statusBadge(st)}</div>
+      <div class="ban-right">
+        ${statusBadge(st)}
+        <div class="ban-mod" title="操作人：${esc(p.moderator_name)}">操作人：${esc(p.moderator_name)}</div>
+      </div>
     </div>`;
 }
 function searchPublic() {
@@ -429,7 +458,7 @@ function renderProfile(content) {
             ${itemsBadges(x.items)} ${statusBadge(st)}
             <span class="tl-time">${fmtTime(x.created_at)} · 由 ${esc(x.moderator_name)} 记录</span>
           </div>
-          <div class="tl-reason">原因：${esc(x.reason)}</div>
+          <div class="tl-reason reason-clamp" data-tip="${esc(x.reason)}" onclick="openPunishDetail(${x.id})" style="cursor:pointer">原因：${esc(x.reason)}</div>
           ${extraInfo}
         </div>
       </div>`;
@@ -489,13 +518,17 @@ async function loadRecords() {
     });
     const data = await api(`/api/punishments?${qs}`);
     state.recordsTotal = data.total;
+    state.recordsItems = data.items;
     if (data.items.length === 0) {
       box.innerHTML = '<div class="empty">暂无处罚记录</div>';
       return;
     }
     const isOwner = state.me.moderator.role === 'owner';
     box.innerHTML = `
-      <div class="table-wrap"><table>
+      <div class="table-wrap"><table class="records-table">
+        <colgroup>
+          <col style="width:120px"><col style="width:150px"><col style="width:130px"><col><col style="width:92px"><col style="width:92px"><col style="width:160px">
+        </colgroup>
         <thead><tr>
           <th>时间</th><th>用户</th><th>类型</th><th>原因</th><th>操作人</th><th>状态</th><th style="text-align:right">操作</th>
         </tr></thead>
@@ -504,7 +537,7 @@ async function loadRecords() {
             <td style="white-space:nowrap">${fmtTime(x.created_at)}</td>
             <td><span class="avatar">${avatarHtml(x)}</span>${esc(x.user_name)}<div class="mono">${esc(x.user_id)}</div></td>
             <td>${itemsBadges(x.items)}</td>
-            <td>${esc(x.reason)}${x.status === 'REVOKED' ? `<div class="mono" style="color:var(--green)">撤销：${esc(x.revoked_reason ?? '')}</div>` : ''}</td>
+            <td><div class="reason-clamp" data-tip="${esc(x.reason)}" onclick="event.stopPropagation();openPunishDetail(${x.id})" style="cursor:pointer">${esc(x.reason)}</div>${x.status === 'REVOKED' ? `<div class="mono" style="color:var(--green)">撤销：${esc(x.revoked_reason ?? '')}</div>` : ''}</td>
             <td>${esc(x.moderator_name)}</td>
             <td style="white-space:nowrap">${statusBadge(x.eff_status ?? x.status)}<div class="mono">${x.expires_at ? '到期 ' + fmtTime(x.expires_at) : ''}</div></td>
             <td>
@@ -796,6 +829,8 @@ async function renderSettingsTab(content) {
         <input id="s-appeal" placeholder="如 123456789012345678" value="${esc(cfg.appeal_channel_id ?? '')}"></div>
       <div class="form-group"><label>申诉资格身份组 ID（处罚时自动授予，申诉后/处罚失效时移除）</label>
         <input id="s-appeal-role" placeholder="如 123456789012345678" value="${esc(cfg.appeal_role_id ?? '')}"></div>
+      <div class="form-group"><label>留档频道 ID（处罚公示消息统一发到此频道）</label>
+        <input id="s-archive" placeholder="如 123456789012345678（不填则发到指令所在频道）" value="${esc(cfg.archive_channel_id ?? '')}"></div>
       <div class="form-hint">填写 Discord 身份组 ID（纯数字），留空表示不设置。保存后 Bot 立即同步生效。</div>
       <div class="modal-actions"><button type="button" class="btn" onclick="saveSettings()">保存配置</button></div>`;
     $('#settings-loading').style.display = 'none';
@@ -813,6 +848,7 @@ async function saveSettings() {
     violator_role_id: $('#s-violator').value.trim(),
     appeal_channel_id: $('#s-appeal').value.trim(),
     appeal_role_id: $('#s-appeal-role').value.trim(),
+    archive_channel_id: $('#s-archive').value.trim(),
   };
   try {
     await api('/api/settings', { method: 'PUT', body: JSON.stringify(body) });
@@ -844,10 +880,45 @@ async function init() {
 // 全局挂载（onclick 使用）
 Object.assign(window, {
   searchPublic, loadMorePublic, openPublicHistory,
-  switchTab, searchUsers, moreUsers, openProfile,
+  switchTab, searchUsers, moreUsers, openProfile, openPunishDetail,
   applyRecordsFilter, moreRecords,
   openAddModal, addItemRow, onItemTypeChange, removeItemRow, submitAdd, submitEnd, openRevokeModal, submitRevoke, delRecord,
   submitAddMod, removeMod, loadAudit, moreAudit, saveSettings, logout,
 });
+
+// 悬浮提示：白色气泡，跟随鼠标显示在鼠标上方（替代原生黑色提示）
+(function setupFloatingTip() {
+  let tip = null;
+  function ensure() {
+    if (!tip) { tip = document.createElement('div'); tip.id = 'floating-tip'; document.body.appendChild(tip); }
+    return tip;
+  }
+  document.addEventListener('mouseover', (e) => {
+    const t = e.target && e.target.closest && e.target.closest('.reason-clamp');
+    if (!t) return;
+    // 仅当内容超过两行（被截断）时才显示完整提示
+    if (t.scrollHeight <= t.clientHeight + 1) return;
+    const txt = t.getAttribute('data-tip') || '';
+    if (!txt) return;
+    const el = ensure();
+    el.textContent = txt;
+    el.style.display = 'block';
+  });
+  document.addEventListener('mousemove', (e) => {
+    if (!tip || tip.style.display !== 'block') return;
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    let left = e.clientX + 14;
+    let top = e.clientY - h - 14; // 鼠标上方
+    if (top < 4) top = e.clientY + 18; // 顶部空间不足则显示在下方
+    if (left + w > window.innerWidth - 8) left = window.innerWidth - w - 8;
+    if (left < 8) left = 8;
+    tip.style.left = left + 'px';
+    tip.style.top = top + 'px';
+  });
+  document.addEventListener('mouseout', (e) => {
+    const t = e.target && e.target.closest && e.target.closest('.reason-clamp');
+    if (t && tip) tip.style.display = 'none';
+  });
+})();
 
 init();

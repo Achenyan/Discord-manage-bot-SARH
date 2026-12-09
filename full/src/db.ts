@@ -95,17 +95,21 @@ export async function upsertUser(
 /** 给一组处罚记录批量附加处罚项（一次查询） */
 async function attachItems(db: D1Database, punishments: Punishment[]): Promise<void> {
   if (punishments.length === 0) return;
-  const ids = punishments.map((p) => p.id);
-  const placeholders = ids.map(() => '?').join(',');
-  const rows = await db
-    .prepare(`SELECT * FROM punishment_items WHERE punishment_id IN (${placeholders}) ORDER BY id ASC`)
-    .bind(...ids)
-    .all<PunishmentItem>();
   const byPunishment = new Map<number, PunishmentItem[]>();
-  for (const r of rows.results ?? []) {
-    const list = byPunishment.get(r.punishment_id!) ?? [];
-    list.push(r);
-    byPunishment.set(r.punishment_id!, list);
+  const ids = punishments.map((p) => p.id);
+  // 分块查询，避免 SQLite 参数上限
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = ids.slice(i, i + 200);
+    const placeholders = chunk.map(() => '?').join(',');
+    const rows = await db
+      .prepare(`SELECT * FROM punishment_items WHERE punishment_id IN (${placeholders}) ORDER BY id ASC`)
+      .bind(...chunk)
+      .all<PunishmentItem>();
+    for (const r of rows.results ?? []) {
+      const list = byPunishment.get(r.punishment_id!) ?? [];
+      list.push(r);
+      byPunishment.set(r.punishment_id!, list);
+    }
   }
   for (const p of punishments) {
     p.items = byPunishment.get(p.id) ?? [];
@@ -144,16 +148,21 @@ export async function insertPunishment(db: D1Database, p: NewPunishment): Promis
     .run();
   const id = Number(res.meta.last_row_id);
   if (p.items.length > 0) {
-    // 批量写入处罚项，保证该记录的明细原子落库
-    await db.batch(
-      p.items.map((item) =>
-        db
-          .prepare(
-            'INSERT INTO punishment_items (punishment_id, type, label, duration, unit, role_id, grant_role_id, restore_roles, added_role) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-          )
-          .bind(id, item.type, item.label ?? null, item.duration, item.unit, item.role_id ?? null, item.grant_role_id ?? null, item.restore_roles ?? null, item.added_role ?? null)
-      )
-    );
+    try {
+      await db.batch(
+        p.items.map((item) =>
+          db
+            .prepare(
+              'INSERT INTO punishment_items (punishment_id, type, label, duration, unit, role_id, grant_role_id, restore_roles, added_role) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            )
+            .bind(id, item.type, item.label ?? null, item.duration, item.unit, item.role_id ?? null, item.grant_role_id ?? null, item.restore_roles ?? null, item.added_role ?? null)
+        )
+      );
+    } catch (e) {
+      // 明细写入失败：回滚父记录，避免留下无明细的 ACTIVE 记录
+      await db.prepare('DELETE FROM punishments WHERE id = ?').bind(id).run().catch(() => {});
+      throw e;
+    }
   }
   const created = await getPunishment(db, id);
   return created!;
@@ -318,7 +327,8 @@ export async function searchUsers(db: D1Database, q: string, page: number, pageS
   const [list, total] = await Promise.all([
     db
       .prepare(
-        `SELECT p.user_id AS discord_id, p.user_name,
+        `SELECT p.user_id AS discord_id,
+                (SELECT p2.user_name FROM punishments p2 WHERE p2.user_id = p.user_id ORDER BY p2.created_at DESC, p2.id DESC LIMIT 1) AS user_name,
                 MAX(p.created_at) AS last_seen_at,
                 COUNT(*) AS punishment_count,
                 SUM(CASE WHEN p.status='ACTIVE' AND (p.expires_at IS NULL OR p.expires_at > datetime('now')) THEN 1 ELSE 0 END) AS active_count,
@@ -326,7 +336,7 @@ export async function searchUsers(db: D1Database, q: string, page: number, pageS
          FROM punishments p
          LEFT JOIN users u ON u.discord_id = p.user_id
          WHERE p.user_name LIKE ? OR p.user_id LIKE ?
-         GROUP BY p.user_id, p.user_name, u.avatar_hash
+         GROUP BY p.user_id, u.avatar_hash
          ORDER BY last_seen_at DESC
          LIMIT ? OFFSET ?`
       )
@@ -364,7 +374,8 @@ export async function getUserProfile(db: D1Database, discordId: string) {
              WHEN p.status = 'ENDED' THEN 2
              ELSE 3
            END ASC,
-           p.created_at DESC, p.id DESC`
+           p.created_at DESC, p.id DESC
+         LIMIT 500`
       )
       .bind(discordId)
       .all<Punishment>()
@@ -591,13 +602,28 @@ export async function insertAppeal(
   db: D1Database,
   a: { punishment_id: number; guild_id: string | null; channel_id: string; appellant_id: string; appellant_name: string; reason: string; evidence_url: string | null; evidence_urls?: string[] }
 ): Promise<number> {
+  // 原子插入：同处罚不得有进行中申诉，且同一申诉人本月仅一次（并发安全）
   const res = await db
     .prepare(
       `INSERT INTO appeals (punishment_id, guild_id, channel_id, appellant_id, appellant_name, reason, evidence_url, evidence_urls, closes_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now','+1 day'))`
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','+1 day')
+       WHERE NOT EXISTS (SELECT 1 FROM appeals WHERE punishment_id = ? AND status IN ('OPEN','PROCESSING'))
+         AND NOT EXISTS (SELECT 1 FROM appeals WHERE appellant_id = ? AND created_at >= datetime('now','start of month'))`
     )
-    .bind(a.punishment_id, a.guild_id, a.channel_id, a.appellant_id, a.appellant_name, a.reason, a.evidence_url, a.evidence_urls && a.evidence_urls.length ? JSON.stringify(a.evidence_urls) : null)
+    .bind(
+      a.punishment_id,
+      a.guild_id,
+      a.channel_id,
+      a.appellant_id,
+      a.appellant_name,
+      a.reason,
+      a.evidence_url,
+      a.evidence_urls && a.evidence_urls.length ? JSON.stringify(a.evidence_urls) : null,
+      a.punishment_id,
+      a.appellant_id
+    )
     .run();
+  if ((res.meta.changes ?? 0) === 0) return 0;
   return Number(res.meta.last_row_id);
 }
 
@@ -656,6 +682,11 @@ export async function claimAppeal(db: D1Database, id: number): Promise<boolean> 
 export async function deleteAppeal(db: D1Database, id: number): Promise<void> {
   await db.prepare('DELETE FROM appeal_votes WHERE appeal_id = ?').bind(id).run();
   await db.prepare('DELETE FROM appeals WHERE id = ?').bind(id).run();
+}
+
+/** 结算异常时把已认领(PROCESSING)的申诉退回 OPEN，便于下次重试 */
+export async function reopenAppeal(db: D1Database, id: number): Promise<void> {
+  await db.prepare("UPDATE appeals SET status = 'OPEN' WHERE id = ? AND status = 'PROCESSING'").bind(id).run();
 }
 
 /** 罪加一等：原处罚到期时间 +1 天 */

@@ -8,11 +8,22 @@ import { handleGetSettings, handleSaveSettings } from './api/settings';
 import { processDueRestores } from './restore';
 import { processDueAppeals } from './appeals';
 import { syncAppealRoles } from './appealrole';
+import { serveEvidence } from './evidence';
 import { handleCreate as handlePunishmentCreate, handleDelete as handlePunishmentDelete, handleEnd, handleList as handlePunishmentList, handleRevoke } from './api/punishments';
 import { handleProfile, handleSearch } from './api/users';
 import { handleAdd as handleModeratorAdd, handleList as handleModeratorList, handleRemove as handleModeratorRemove } from './api/moderators';
 import { handleList as handleAuditList } from './api/audit';
 import type { Env } from './types';
+
+// 简易按 IP 限流（进程内，近似；跨 isolate 不共享）
+const rlBuckets = new Map<string, { t: number; c: number }>();
+function isRateLimited(key: string, limit: number, windowMs: number): boolean {
+  const now = Date.now();
+  const e = rlBuckets.get(key);
+  if (!e || now - e.t > windowMs) { rlBuckets.set(key, { t: now, c: 1 }); return false; }
+  e.c += 1;
+  return e.c > limit;
+}
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -46,6 +57,12 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
   const { pathname } = url;
   const method = request.method;
 
+  // 公开接口限流（bot/status 会触发多次 Discord API 调用）
+  if (method === 'GET' && (pathname === '/api/bot/status' || pathname.startsWith('/api/public/'))) {
+    const ip = request.headers.get('CF-Connecting-IP') || request.headers.get('x-forwarded-for') || 'unknown';
+    if (isRateLimited(`pub:${ip}`, 120, 60000)) return jsonError(429, '请求过于频繁，请稍后再试');
+  }
+
   // ---- Discord 交互端点 ----
   if (pathname === '/api/discord/interactions' && method === 'POST') {
     return handleDiscordInteraction(request, env, ctx);
@@ -67,6 +84,10 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
   const publicUserMatch = pathname.match(/^\/api\/public\/users\/([^/]+)$/);
   if (publicUserMatch && method === 'GET') {
     return handlePublicUser(request, env, decodeURIComponent(publicUserMatch[1]));
+  }
+  const evMatch = pathname.match(/^\/api\/evidence\/(.+)$/);
+  if (evMatch && method === 'GET') {
+    return serveEvidence(env, decodeURIComponent(evMatch[1]));
   }
 
   // ---- 认证 ----

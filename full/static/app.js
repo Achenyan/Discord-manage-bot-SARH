@@ -20,6 +20,18 @@ const state = {
   profile: null,     // 当前查看的档案
   auditPage: 1,
   auditTotal: 0,
+  // 分页累积与请求序号（防竞态/追加加载）
+  publicItems: [],
+  publicReq: 0,
+  usersItems: [],
+  usersReq: 0,
+  recordsItems: [],
+  recordsReq: 0,
+  auditItems: [],
+  auditReq: 0,
+  modalReq: 0,
+  profileReq: 0,
+  busy: false,
 };
 
 const TYPE_META = {
@@ -106,6 +118,13 @@ async function api(path, opts = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401) {
+      // 会话失效：清理管理态并回到公示栏，提示重新登录
+      state.me = null;
+      state.view = 'public';
+      try { render(); } catch { /* ignore */ }
+      toast('登录已过期，请重新登录', 'err');
+    }
     const err = new Error(data.error || `请求失败 (${res.status})`);
     err.status = res.status;
     throw err;
@@ -126,7 +145,7 @@ function openModal(html) {
     if (e.target === e.currentTarget) closeModal();
   });
 }
-function closeModal() { $('#modal-root').innerHTML = ''; }
+function closeModal() { state.modalReq++; $('#modal-root').innerHTML = ''; }
 
 // ---------- 顶栏 ----------
 function renderHeader() {
@@ -175,31 +194,39 @@ function startPublicTimer() {
   clearInterval(state.publicTimer);
   state.publicTimer = setInterval(() => {
     if (state.me || !$('#pub-list')) return; // 已切到管理端或页面离开则不轮询
-    loadPublic();
+    state.publicPage = 1;
+    loadPublic(false);
   }, 30000);
 }
-async function loadPublic() {
+function renderPublicList(listEl, pageSize, total) {
+  const items = state.publicItems || [];
+  if (items.length === 0) {
+    listEl.innerHTML = `<div class="empty">${state.publicQ || state.publicType ? '没有匹配的处罚记录' : '目前没有任何处罚记录'}</div>`;
+    return;
+  }
+  listEl.innerHTML = items.map(banCard).join('') +
+    (state.publicPage * pageSize < total
+      ? `<button class="btn load-more" onclick="loadMorePublic()">加载更多（${total - state.publicPage * pageSize} 条）</button>`
+      : '');
+  listEl.querySelectorAll('.ban-card.clickable').forEach((card) => {
+    card.addEventListener('click', () => openPublicHistory(card.dataset.userId));
+  });
+}
+async function loadPublic(append = false) {
   const listEl = $('#pub-list');
   if (!listEl) return;
+  const seq = ++state.publicReq;
+  if (!append) listEl.innerHTML = '<div class="empty">加载中…</div>';
   try {
     const qs = new URLSearchParams({ q: state.publicQ, page: String(state.publicPage) });
     if (state.publicType) qs.set('type', state.publicType);
     const data = await api(`/api/public/bans?${qs}`);
+    if (seq !== state.publicReq) return; // 过期响应丢弃
     state.publicTotal = data.total;
-    if (data.items.length === 0) {
-      listEl.innerHTML = `<div class="empty">${state.publicQ || state.publicType ? '没有匹配的处罚记录' : '目前没有任何处罚记录'}</div>`;
-      return;
-    }
-    listEl.innerHTML = data.items.map(banCard).join('') +
-      (state.publicPage * data.pageSize < data.total
-        ? `<button class="btn load-more" onclick="loadMorePublic()">加载更多（${data.total - state.publicPage * data.pageSize} 条）</button>`
-        : '');
-    // 点击用户卡片 → 查看其历史（事件委托，避免内联注入）
-    listEl.querySelectorAll('.ban-card.clickable').forEach((card) => {
-      card.addEventListener('click', () => openPublicHistory(card.dataset.userId));
-    });
+    state.publicItems = append ? (state.publicItems || []).concat(data.items) : data.items;
+    renderPublicList(listEl, data.pageSize, data.total);
   } catch (e) {
-    listEl.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
+    if (seq === state.publicReq) listEl.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
   }
 }
 function reasonCell(reason) {
@@ -264,11 +291,12 @@ function searchPublic() {
   state.publicPage = 1;
   state.publicQ = $('#pub-q').value.trim();
   state.publicType = $('#pub-type').value;
-  loadPublic();
+  state.publicItems = [];
+  loadPublic(false);
 }
 function loadMorePublic() {
   state.publicPage++;
-  loadPublic();
+  loadPublic(true);
 }
 
 // ---------- 公示栏：用户历史弹窗（功能1） ----------
@@ -299,9 +327,11 @@ function publicTimelineItem(x) {
     </div>`;
 }
 async function openPublicHistory(userId) {
+  const seq = ++state.modalReq;
   openModal('<div class="empty">加载中…</div>');
   try {
     const data = await api(`/api/public/users/${encodeURIComponent(userId)}`);
+    if (seq !== state.modalReq) return; // 已被关闭/替换，丢弃
     const u = data.user || {};
     const s = data.stats || {};
     const list = (data.punishments || []).map(publicTimelineItem).join('') || '<div class="empty">该用户暂无处罚记录</div>';
@@ -320,6 +350,7 @@ async function openPublicHistory(userId) {
       <div class="timeline">${list}</div>
       <div class="modal-actions"><button class="btn" onclick="closeModal()">关闭</button></div>`);
   } catch (e) {
+    if (seq !== state.modalReq) return;
     openModal(`<h3>加载失败</h3><p>${esc(e.message)}</p><div class="modal-actions"><button class="btn" onclick="closeModal()">关闭</button></div>`);
   }
 }
@@ -369,46 +400,54 @@ function renderUsersTab(content) {
   $('#usr-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') searchUsers(); });
   if (state.usersQ) { $('#usr-q').value = state.usersQ; searchUsers(); }
 }
+function renderUsersTable(box, total) {
+  const items = state.usersItems || [];
+  if (items.length === 0) { box.innerHTML = '<div class="empty">未找到相关用户（只搜索有处罚记录的用户）</div>'; return; }
+  box.innerHTML = `
+    <div class="table-wrap"><table>
+      <thead><tr><th>用户</th><th>ID</th><th>处罚总数</th><th>生效中</th><th>最近记录</th></tr></thead>
+      <tbody>${items.map((u) => `
+        <tr style="cursor:pointer" onclick="openProfile('${esc(u.discord_id)}')">
+          <td><span class="avatar">${avatarHtml(u)}</span>${esc(u.user_name)}</td>
+          <td class="mono">${esc(u.discord_id)}</td>
+          <td>${u.punishment_count}</td>
+          <td>${u.active_count ? `<span style="color:var(--red)">${u.active_count}</span>` : 0}</td>
+          <td>${fmtTime(u.last_seen_at)}</td>
+        </tr>`).join('')}
+      </tbody>
+    </table></div>
+    ${state.usersPage * 20 < total ? `<button class="btn load-more" onclick="moreUsers()">加载更多</button>` : ''}`;
+}
 async function searchUsers(resetPage = true) {
   state.usersQ = $('#usr-q').value.trim();
-  if (resetPage) state.usersPage = 1;
+  if (resetPage) { state.usersPage = 1; state.usersItems = []; }
   const box = $('#usr-result');
   if (!state.usersQ) return;
-  box.innerHTML = '<div class="empty">搜索中…</div>';
+  const seq = ++state.usersReq;
+  if (resetPage) box.innerHTML = '<div class="empty">搜索中…</div>';
   try {
     const data = await api(`/api/users/search?q=${encodeURIComponent(state.usersQ)}&page=${state.usersPage}`);
+    if (seq !== state.usersReq) return;
     state.usersTotal = data.total;
-    if (data.items.length === 0) { box.innerHTML = '<div class="empty">未找到相关用户（只搜索有处罚记录的用户）</div>'; return; }
-    box.innerHTML = `
-      <div class="table-wrap"><table>
-        <thead><tr><th>用户</th><th>ID</th><th>处罚总数</th><th>生效中</th><th>最近记录</th></tr></thead>
-        <tbody>${data.items.map((u) => `
-          <tr style="cursor:pointer" onclick="openProfile('${esc(u.discord_id)}')">
-            <td><span class="avatar">${avatarHtml(u)}</span>${esc(u.user_name)}</td>
-            <td class="mono">${esc(u.discord_id)}</td>
-            <td>${u.punishment_count}</td>
-            <td>${u.active_count ? `<span style="color:var(--red)">${u.active_count}</span>` : 0}</td>
-            <td>${fmtTime(u.last_seen_at)}</td>
-          </tr>`).join('')}
-        </tbody>
-      </table></div>
-      ${state.usersPage * 20 < data.total ? `<button class="btn load-more" onclick="moreUsers()">加载更多</button>` : ''}`;
+    state.usersItems = resetPage ? data.items : (state.usersItems || []).concat(data.items);
+    renderUsersTable(box, data.total);
   } catch (e) {
-    box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    if (seq === state.usersReq) box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }
 }
 function moreUsers() {
   state.usersPage++;
-  // 复用当前搜索词重新拉取（保留已递增的页码）
   searchUsers(false);
 }
 async function openProfile(id) {
+  const seq = ++state.profileReq;
   try {
     const p = await api(`/api/users/${encodeURIComponent(id)}`);
+    if (seq !== state.profileReq || state.tab !== 'users') return;
     state.profile = p;
     renderProfile($('#admin-content'));
   } catch (e) {
-    toast(e.message, 'err');
+    if (seq === state.profileReq) toast(e.message, 'err');
   }
 }
 function renderProfile(content) {
@@ -497,17 +536,51 @@ function renderRecordsTab(content) {
 }
 function applyRecordsFilter() {
   state.recordsPage = 1;
+  state.recordsItems = [];
   state.recordsFilter = {
     type: $('#f-type').value,
     status: $('#f-status').value,
     q: $('#f-q').value.trim(),
   };
-  loadRecords();
+  loadRecords(false);
 }
-async function loadRecords() {
+function renderRecordsTable(box, total) {
+  const items = state.recordsItems || [];
+  if (items.length === 0) { box.innerHTML = '<div class="empty">暂无处罚记录</div>'; return; }
+  const isOwner = state.me.moderator.role === 'owner';
+  box.innerHTML = `
+    <div class="table-wrap"><table class="records-table">
+      <colgroup>
+        <col style="width:120px"><col style="width:150px"><col style="width:130px"><col><col style="width:92px"><col style="width:92px"><col style="width:160px">
+      </colgroup>
+      <thead><tr>
+        <th>时间</th><th>用户</th><th>类型</th><th>原因</th><th>操作人</th><th>状态</th><th style="text-align:right">操作</th>
+      </tr></thead>
+      <tbody>${items.map((x) => `
+        <tr>
+          <td style="white-space:nowrap">${fmtTime(x.created_at)}</td>
+          <td><span class="avatar">${avatarHtml(x)}</span>${esc(x.user_name)}<div class="mono">${esc(x.user_id)}</div></td>
+          <td>${itemsBadges(x.items)}</td>
+          <td><div class="reason-clamp" data-tip="${esc(x.reason)}" onclick="event.stopPropagation();openPunishDetail(${x.id})" style="cursor:pointer">${esc(x.reason)}</div>${x.status === 'REVOKED' ? `<div class="mono" style="color:var(--green)">撤销：${esc(x.revoked_reason ?? '')}</div>` : ''}</td>
+          <td>${esc(x.moderator_name)}</td>
+          <td style="white-space:nowrap">${statusBadge(x.eff_status ?? x.status)}<div class="mono">${x.expires_at ? '到期 ' + fmtTime(x.expires_at) : ''}</div></td>
+          <td>
+            <div class="row-actions">
+              ${x.eff_status === 'ACTIVE' && !x.expires_at ? `<button class="btn btn-success btn-sm" onclick="submitEnd(${x.id})" title="确认永久处罚已结束">确认结束</button>` : ''}
+              ${x.eff_status === 'ACTIVE' ? `<button class="btn btn-success btn-sm" onclick="openRevokeModal(${x.id})">撤销</button>` : ''}
+              ${isOwner ? `<button class="btn btn-danger btn-sm" onclick="delRecord(${x.id})">删除</button>` : ''}
+            </div>
+          </td>
+        </tr>`).join('')}
+      </tbody>
+    </table></div>
+    ${state.recordsPage * 20 < total ? `<button class="btn load-more" onclick="moreRecords()">加载更多（${total - state.recordsPage * 20} 条）</button>` : ''}`;
+}
+async function loadRecords(append = false) {
   const box = $('#records-list');
   if (!box) return;
-  box.innerHTML = '<div class="empty">加载中…</div>';
+  const seq = ++state.recordsReq;
+  if (!append) box.innerHTML = '<div class="empty">加载中…</div>';
   try {
     const f = state.recordsFilter;
     const qs = new URLSearchParams({
@@ -517,49 +590,20 @@ async function loadRecords() {
       ...(f.q && { q: f.q }),
     });
     const data = await api(`/api/punishments?${qs}`);
+    if (seq !== state.recordsReq) return;
     state.recordsTotal = data.total;
-    state.recordsItems = data.items;
-    if (data.items.length === 0) {
-      box.innerHTML = '<div class="empty">暂无处罚记录</div>';
-      return;
-    }
-    const isOwner = state.me.moderator.role === 'owner';
-    box.innerHTML = `
-      <div class="table-wrap"><table class="records-table">
-        <colgroup>
-          <col style="width:120px"><col style="width:150px"><col style="width:130px"><col><col style="width:92px"><col style="width:92px"><col style="width:160px">
-        </colgroup>
-        <thead><tr>
-          <th>时间</th><th>用户</th><th>类型</th><th>原因</th><th>操作人</th><th>状态</th><th style="text-align:right">操作</th>
-        </tr></thead>
-        <tbody>${data.items.map((x) => `
-          <tr>
-            <td style="white-space:nowrap">${fmtTime(x.created_at)}</td>
-            <td><span class="avatar">${avatarHtml(x)}</span>${esc(x.user_name)}<div class="mono">${esc(x.user_id)}</div></td>
-            <td>${itemsBadges(x.items)}</td>
-            <td><div class="reason-clamp" data-tip="${esc(x.reason)}" onclick="event.stopPropagation();openPunishDetail(${x.id})" style="cursor:pointer">${esc(x.reason)}</div>${x.status === 'REVOKED' ? `<div class="mono" style="color:var(--green)">撤销：${esc(x.revoked_reason ?? '')}</div>` : ''}</td>
-            <td>${esc(x.moderator_name)}</td>
-            <td style="white-space:nowrap">${statusBadge(x.eff_status ?? x.status)}<div class="mono">${x.expires_at ? '到期 ' + fmtTime(x.expires_at) : ''}</div></td>
-            <td>
-              <div class="row-actions">
-                ${x.eff_status === 'ACTIVE' && !x.expires_at ? `<button class="btn btn-success btn-sm" onclick="submitEnd(${x.id})" title="确认永久处罚已结束">确认结束</button>` : ''}
-                ${x.eff_status === 'ACTIVE' ? `<button class="btn btn-success btn-sm" onclick="openRevokeModal(${x.id})">撤销</button>` : ''}
-                ${isOwner ? `<button class="btn btn-danger btn-sm" onclick="delRecord(${x.id})">删除</button>` : ''}
-              </div>
-            </td>
-          </tr>`).join('')}
-        </tbody>
-      </table></div>
-      ${state.recordsPage * 20 < data.total ? `<button class="btn load-more" onclick="moreRecords()">加载更多（${data.total - state.recordsPage * 20} 条）</button>` : ''}`;
+    state.recordsItems = append ? (state.recordsItems || []).concat(data.items) : data.items;
+    renderRecordsTable(box, data.total);
   } catch (e) {
-    box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    if (seq === state.recordsReq) box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }
 }
-function moreRecords() { state.recordsPage++; loadRecords(); }
+function moreRecords() { state.recordsPage++; loadRecords(true); }
 
 function openAddModal() {
   openModal(`
     <h3>+ 新增处罚</h3>
+    <div class="form-hint" style="margin-bottom:10px">提示：网页端新增仅做记录登记，不会实际在 Discord 执行；如需真实处罚（封禁/踢出/禁言等）请使用 /处罚 指令。</div>
     <div class="form-group"><label>用户标识 *（Discord 数字 ID 或用户名均可）</label>
       <input id="m-user-id" placeholder="如 123456789012345678 或 xiaoming">
     </div>
@@ -650,24 +694,29 @@ async function submitAdd() {
     }
     items.push(item);
   }
+  if (state.busy) return;
+  state.busy = true;
   try {
     await api('/api/punishments', { method: 'POST', body: JSON.stringify({ user_id: userId, user_name: userName, reason, items }) });
     closeModal();
-    toast('处罚记录已创建，管理频道已通知', 'ok');
+    toast('处罚记录已创建（仅登记），管理频道已通知', 'ok');
     state.recordsPage = 1;
-    loadRecords();
-  } catch (e) { toast(e.message, 'err'); }
+    state.recordsItems = [];
+    loadRecords(false);
+  } catch (e) { toast(e.message, 'err'); } finally { state.busy = false; }
 }
 
 /** 确认处罚结束（任意管理员） */
 async function submitEnd(id) {
   if (!confirm(`确认这条处罚记录 #${id} 已结束（权限已恢复）？`)) return;
+  if (state.busy) return; state.busy = true;
   try {
     await api(`/api/punishments/${id}/end`, { method: 'POST' });
     toast('已确认结束，管理频道已通知', 'ok');
-    loadRecords();
+    state.recordsPage = 1; state.recordsItems = [];
+    loadRecords(false);
     if (state.profile) openProfile(state.profile.user?.discord_id);
-  } catch (e) { toast(e.message, 'err'); }
+  } catch (e) { toast(e.message, 'err'); } finally { state.busy = false; }
 }
 
 function openRevokeModal(id) {
@@ -684,21 +733,25 @@ function openRevokeModal(id) {
 async function submitRevoke(id) {
   const reason = $('#m-rev-reason').value.trim();
   if (!reason) { toast('请填写撤销理由', 'err'); return; }
+  if (state.busy) return; state.busy = true;
   try {
     await api(`/api/punishments/${id}/revoke`, { method: 'POST', body: JSON.stringify({ reason }) });
     closeModal();
     toast('已撤销，管理频道已通知', 'ok');
-    loadRecords();
+    state.recordsPage = 1; state.recordsItems = [];
+    loadRecords(false);
     if (state.profile) openProfile(state.profile.user?.discord_id);
-  } catch (e) { toast(e.message, 'err'); }
+  } catch (e) { toast(e.message, 'err'); } finally { state.busy = false; }
 }
 async function delRecord(id) {
   if (!confirm(`确定物理删除处罚记录 #${id}？此操作不可恢复。`)) return;
+  if (state.busy) return; state.busy = true;
   try {
     await api(`/api/punishments/${id}`, { method: 'DELETE' });
     toast('已删除', 'ok');
-    loadRecords();
-  } catch (e) { toast(e.message, 'err'); }
+    state.recordsPage = 1; state.recordsItems = [];
+    loadRecords(false);
+  } catch (e) { toast(e.message, 'err'); } finally { state.busy = false; }
 }
 
 // ============ Tab: 管理员 ============
@@ -754,11 +807,12 @@ async function submitAddMod() {
     role: 'admin',
   };
   if (!body.discord_id) { toast('请填写 Discord ID', 'err'); return; }
+  if (state.busy) return; state.busy = true;
   try {
     await api('/api/moderators', { method: 'POST', body: JSON.stringify(body) });
     toast('已添加管理员', 'ok');
     renderModsTab($('#admin-content'));
-  } catch (e) { toast(e.message, 'err'); }
+  } catch (e) { toast(e.message, 'err'); } finally { state.busy = false; }
 }
 async function removeMod(id, name) {
   if (!confirm(`确定移除管理员 ${name}？其会话将立即失效。`)) return;
@@ -778,13 +832,10 @@ async function renderAuditTab(content) {
     <div id="audit-list"><div class="empty">加载中…</div></div>`;
   loadAudit();
 }
-async function loadAudit() {
-  const box = $('#audit-list');
-  if (!box) return;
-  try {
-    const data = await api(`/api/audit?page=${state.auditPage}`);
-    state.auditTotal = data.total;
-    const rows = data.items.map((a) => `
+function renderAuditList(box, total) {
+  const items = state.auditItems || [];
+  if (items.length === 0) { box.innerHTML = '<div class="empty">暂无操作记录</div>'; return; }
+  box.innerHTML = items.map((a) => `
       <div class="ban-card" style="padding:12px 16px">
         <div class="avatar" style="width:36px;height:36px;font-size:15px">·</div>
         <div class="ban-main">
@@ -794,15 +845,27 @@ async function loadAudit() {
         </div>
         <div class="ban-right"><span class="ban-meta" style="font-size:12px">操作人：${esc(a.actor_name)}</span></div>
       </div>`).join('');
-    box.innerHTML = rows || '<div class="empty">暂无操作记录</div>';
-    if (state.auditPage * 20 < data.total) {
-      box.innerHTML += `<button class="btn load-more" onclick="moreAudit()">加载更多（${data.total - state.auditPage * 20} 条）</button>`;
-    }
-  } catch (e) {
-    box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  if (state.auditPage * 20 < total) {
+    box.innerHTML += `<button class="btn load-more" onclick="moreAudit()">加载更多（${total - state.auditPage * 20} 条）</button>`;
   }
 }
-function moreAudit() { state.auditPage++; loadAudit(); }
+async function loadAudit(append = false) {
+  const box = $('#audit-list');
+  if (!box) return;
+  if (!append) { state.auditPage = 1; state.auditItems = []; }
+  const seq = ++state.auditReq;
+  if (!append) box.innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    const data = await api(`/api/audit?page=${state.auditPage}`);
+    if (seq !== state.auditReq) return;
+    state.auditTotal = data.total;
+    state.auditItems = append ? (state.auditItems || []).concat(data.items) : data.items;
+    renderAuditList(box, data.total);
+  } catch (e) {
+    if (seq === state.auditReq) box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  }
+}
+function moreAudit() { state.auditPage++; loadAudit(true); }
 
 // ============ Tab: 设置（owner）============
 async function renderSettingsTab(content) {

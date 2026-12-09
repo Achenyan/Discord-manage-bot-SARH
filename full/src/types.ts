@@ -20,6 +20,8 @@ export interface Env {
   MOD_ROLE_NAME?: string;
   /** Discord 应用公钥（Hex，用于交互验签；不填则自动从 applications/@me 的 verify_key 获取） */
   DISCORD_PUBLIC_KEY?: string;
+  /** 可选：R2 桶，用于持久化保存处罚/申诉证据（未绑定则退回原始 URL） */
+  EVIDENCE?: R2Bucket;
 }
 
 /** 会话载荷（HMAC 签名的 Cookie） */

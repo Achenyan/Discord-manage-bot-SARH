@@ -215,20 +215,19 @@ export function jsonError(status: number, error: string): Response {
   return json({ error }, status);
 }
 
-/** 权限不足拒绝页：弹窗"你不是管理员你点什么？" */
+/** 权限不足拒绝页 */
 function deniedPage(): Response {
   return new Response(
     `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>访问被拒绝</title></head>
-     <body style="font-family:sans-serif;background:#1e1f22;color:#dbdee1;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
+     <body style="font-family:sans-serif;background:#d0c782;color:#3b3a22;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
      <div style="position:relative;width:100%;max-width:380px;padding:24px">
-       <div style="background:#2b2d31;border:1px solid #26272b;border-radius:12px;padding:32px 28px;text-align:center;box-shadow:0 8px 32px rgba(0,0,0,.5)">
-         <div style="font-size:48px;line-height:1">🚫</div>
-         <h2 style="margin:16px 0 8px;font-size:20px;color:#ed4245">你不是管理员你点什么？</h2>
-         <p style="font-size:13px;color:#949ba4;line-height:1.7;margin:0 0 20px">
+       <div style="background:#faf8ec;border:1px solid #b3a96b;border-radius:12px;padding:32px 28px;text-align:center;box-shadow:0 8px 32px rgba(60,58,34,.25)">
+         <h2 style="margin:0 0 8px;font-size:20px;color:#a8622f">你不是管理员你点什么？</h2>
+         <p style="font-size:13px;color:#6f6a44;line-height:1.7;margin:0 0 20px">
            管理员注册需要服务器管理权限（管理类权限超过 5 项）。<br>
            如果你认为这是误判，请联系服务器 owner 处理。
          </p>
-         <a href="/" style="display:inline-block;padding:10px 28px;background:#5865F2;color:#fff;border-radius:8px;text-decoration:none;font-size:14px;font-weight:600">返回首页</a>
+         <a href="/" style="display:inline-block;padding:10px 28px;background:#7d7838;color:#fff;border-radius:8px;text-decoration:none;font-size:14px;font-weight:600">返回首页</a>
        </div>
      </div></body></html>`,
     { status: 403, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
@@ -238,11 +237,11 @@ function deniedPage(): Response {
 function htmlResponse(status: number, message: string): Response {
   return new Response(
     `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>登录结果</title></head>
-     <body style="font-family:sans-serif;background:#313338;color:#dbdee1;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
-     <div style="text-align:center;max-width:420px;padding:32px;background:#2b2d31;border-radius:12px">
-       <h2 style="margin-top:0">${status === 200 ? '✅' : '⚠️'} ${status}</h2>
+     <body style="font-family:sans-serif;background:#d0c782;color:#3b3a22;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
+     <div style="text-align:center;max-width:420px;padding:32px;background:#faf8ec;border:1px solid #b3a96b;border-radius:12px">
+       <h2 style="margin-top:0;color:#3b3a22">${status}</h2>
        <p>${message}</p>
-       <p><a href="/" style="color:#5865F2">返回首页</a></p>
+       <p><a href="/" style="color:#7d7838">返回首页</a></p>
      </div></body></html>`,
     { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
   );

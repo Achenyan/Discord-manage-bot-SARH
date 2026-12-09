@@ -16,8 +16,9 @@ import {
   upsertUser,
   type BotConfig,
 } from './db';
-import { addMemberRole, removeMemberRole, getMemberRoles } from './discord';
+import { addMemberRole, removeMemberRole, getMemberRoles, clearMemberTimeout, unbanMember } from './discord';
 import { grantAppealRole, revokeAppealRole } from './appealrole';
+import { storeEvidence } from './evidence';
 import type { Env, PunishmentItem } from './types';
 
 const API = 'https://discord.com/api/v10';
@@ -151,6 +152,8 @@ function parseOptions(interaction: any, env: Env, cfg: BotConfig): {
   if (!reason) return { error: '请填写处罚原因' };
   if (!imageId) return { error: '请上传处罚附图' };
   const d = parseDuration(get('duration'));
+  // 禁言：Discord Timeout 上限 28 天，超出按 28 天记录，保证 DB 与真实一致
+  if (type === '禁言' && d.sec && d.sec > 28 * 86400) { d.sec = 28 * 86400; d.text = '28天'; }
   if (type === '禁言' && !d.sec) return { error: '禁言必须填写持续时间（天）' };
   if (type === '拔除身份组' && !cfg.unrole_role_id && !cfg.unrole_role_id2 && !env.UNROLE_ROLE_ID) {
     return { error: '拔除身份组需先在后台「设置」里配置「要移除的身份组」' };
@@ -265,6 +268,7 @@ async function processPunish(env: Env, interaction: any, p: ReturnType<typeof pa
     return;
   }
 
+  const storedImage = await storeEvidence(env, p.imageUrl);
   let recordId: number | null = null;
   try {
     const item = mapTypeToItem(p.type!, p.sec ?? null, env, cfg);
@@ -279,7 +283,7 @@ async function processPunish(env: Env, interaction: any, p: ReturnType<typeof pa
       reason: reasonComposed,
       moderator_id: actorId,
       moderator_name: actorName,
-      evidence_url: p.imageUrl ?? null,
+      evidence_url: storedImage,
       items: [item],
     });
     recordId = created.id;
@@ -296,6 +300,25 @@ async function processPunish(env: Env, interaction: any, p: ReturnType<typeof pa
     }
   } catch (e) {
     console.error('[interactions] db error:', e);
+    // Discord 已执行成功但记录写入失败：尽力回滚 Discord 侧，避免“无记录的外部副作用”
+    try {
+      if (p.type === '封禁') await unbanMember(env.BOT_TOKEN!, env.GUILD_ID!, targetId);
+      else if (p.type === '禁言') await clearMemberTimeout(env.BOT_TOKEN!, env.GUILD_ID!, targetId);
+      else if (p.type === '拔除身份组' && actionRes) {
+        for (const rid of actionRes.removedRoles) await addMemberRole(env.BOT_TOKEN!, env.GUILD_ID!, targetId, rid);
+        if (actionRes.addedRole) await removeMemberRole(env.BOT_TOKEN!, env.GUILD_ID!, targetId, actionRes.addedRole);
+      }
+    } catch (e2) {
+      console.error('[interactions] compensate error:', e2);
+    }
+    try {
+      await fetch(`${API}/webhooks/${appId}/${token}/messages/@original`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: '处罚已在 Discord 执行，但记录写入失败，已尝试回滚；请稍后重试或联系管理员手动处理。' }),
+      });
+    } catch { /* ignore */ }
+    return;
   }
 
   let archiveOk = false;
@@ -312,7 +335,7 @@ async function processPunish(env: Env, interaction: any, p: ReturnType<typeof pa
       `图片留证：${p.imageUrl ? '' : '（无）'}`,
     ].join('\n');
     const body: any = { content, allowed_mentions: { parse: [], users: [targetId, actorId] } };
-    if (p.imageUrl) body.embeds = [{ image: { url: p.imageUrl } }];
+    if (storedImage) body.embeds = [{ image: { url: storedImage } }];
     const res = await fetch(`${API}/channels/${archiveChannel}/messages`, {
       method: 'POST',
       headers: { Authorization: `Bot ${env.BOT_TOKEN}`, 'Content-Type': 'application/json' },
@@ -401,6 +424,11 @@ async function handleAppealCommand(env: Env, interaction: any, cfg: BotConfig): 
       if (u) evidenceUrls.push(u);
     }
   }
+  // 转存证据到 R2（若绑定），保证长期可访问
+  for (let i = 0; i < evidenceUrls.length; i++) {
+    const stored = await storeEvidence(env, evidenceUrls[i]);
+    if (stored) evidenceUrls[i] = stored;
+  }
   if (!reason) return jsonResp(ephemeral('请填写申诉原因'));
   const pid = parseInt(recordVal, 10);
   if (!pid) return jsonResp(ephemeral('请选择要申诉的处罚记录'));
@@ -425,6 +453,7 @@ async function handleAppealCommand(env: Env, interaction: any, cfg: BotConfig): 
     evidence_url: evidenceUrls[0] ?? null,
     evidence_urls: evidenceUrls,
   });
+  if (!appealId) return jsonResp(ephemeral('该处罚已有进行中的申诉，或你本月已申诉过，无法重复发起'));
   const orig = p.evidence_url ?? null;
   const embeds: any[] = evidenceUrls.slice(0, 9).map((u, i) => ({ title: `申诉证据 ${i + 1}`, image: { url: u } }));
   if (orig) embeds.push({ title: '处罚留档原件证据', image: { url: orig } });
@@ -478,6 +507,7 @@ async function handleAppealVote(env: Env, interaction: any): Promise<Response> {
   const userId = interaction.member?.user?.id || interaction.user?.id;
   const a = await getAppeal(env.DB, appealId);
   if (!a || a.status !== 'OPEN') return jsonResp(ephemeral('该申诉投票已结束'));
+  if (userId === a.appellant_id) return jsonResp(ephemeral('被处罚人本人不能参与该申诉投票'));
   if (a.closes_at && Date.parse(a.closes_at.replace(' ', 'T') + 'Z') <= Date.now()) return jsonResp(ephemeral('投票已结束'));
   const ok = await addAppealVote(env.DB, appealId, userId, choice);
   if (!ok) return jsonResp(ephemeral('你已经投过票了'));

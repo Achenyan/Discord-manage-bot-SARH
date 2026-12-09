@@ -1,5 +1,5 @@
 /** 处罚申诉到期结算（由 Cron 定时触发）：统计票数、执行结果、编辑消息 */
-import { claimAppeal, closeAppealRow, extendPunishmentOneDay, listDueAppeals, revokePunishment, tallyAppealVotes } from './db';
+import { claimAppeal, closeAppealRow, extendPunishmentOneDay, getPunishment, listDueAppeals, reopenAppeal, revokePunishment, tallyAppealVotes } from './db';
 import type { Env } from './types';
 
 const API = 'https://discord.com/api/v10';
@@ -8,25 +8,31 @@ export async function processDueAppeals(env: Env): Promise<{ processed: number }
   const due = await listDueAppeals(env.DB);
   let processed = 0;
   for (const a of due) {
-    // 原子认领，避免多个 Cron 并发重复结算
+    // 原子认领，避免多个 Cron 重复结算
     if (!(await claimAppeal(env.DB, a.id))) continue;
     const t = await tallyAppealVotes(env.DB, a.id);
-    let result: string;
-    if (t.release > t.aggravate) result = 'RELEASE';
-    else if (t.aggravate > t.release) result = 'AGGRAVATE';
-    else result = 'TIE';
+    let result = t.release > t.aggravate ? 'RELEASE' : t.aggravate > t.release ? 'AGGRAVATE' : 'TIE';
     try {
+      const p = await getPunishment(env.DB, a.punishment_id);
       if (result === 'RELEASE') {
-        await revokePunishment(env.DB, a.punishment_id, {
+        const r = await revokePunishment(env.DB, a.punishment_id, {
           moderator_id: 'system',
           moderator_name: '申诉投票',
           reason: '申诉投票通过：解除处罚',
         });
+        if (!r) result = 'NOEFFECT'; // 已被结束/撤销，无法再解除
       } else if (result === 'AGGRAVATE') {
-        await extendPunishmentOneDay(env.DB, a.punishment_id);
+        if (!p || !p.expires_at || p.status !== 'ACTIVE') {
+          result = 'NOEFFECT'; // 永久处罚或已结束，无法加刑
+        } else {
+          await extendPunishmentOneDay(env.DB, a.punishment_id);
+        }
       }
     } catch (e) {
-      console.error('[appeal] apply result error', a.id, e);
+      // 结算失败：把申诉退回 OPEN 以便下次 Cron 重试，不产生“假成功”
+      console.error('[appeal] apply result error, reopen', a.id, e);
+      await reopenAppeal(env.DB, a.id).catch(() => {});
+      continue;
     }
     await closeAppealRow(env.DB, a.id, result, t.release, t.aggravate);
     if (env.BOT_TOKEN) {
@@ -46,7 +52,14 @@ async function updateAppealMessage(
   aggravate: number
 ): Promise<void> {
   if (!a.message_id) return;
-  const resultText = result === 'RELEASE' ? '解除处罚（申诉通过）' : result === 'AGGRAVATE' ? '罪加一等（原处罚 +1 天）' : '平票，维持原判';
+  const resultText =
+    result === 'RELEASE'
+      ? '解除处罚（申诉通过）'
+      : result === 'AGGRAVATE'
+        ? '罪加一等（原处罚 +1 天）'
+        : result === 'NOEFFECT'
+          ? '维持原判（永久处罚或已结束，无法变更）'
+          : '平票，维持原判';
   const content = [
     `处罚申诉：<@${a.appellant_id}> 的申诉投票已结束`,
     `结果：${resultText}`,
@@ -61,9 +74,10 @@ async function updateAppealMessage(
       ],
     },
   ];
-  await fetch(`${API}/channels/${a.channel_id}/messages/${a.message_id}`, {
+  const res = await fetch(`${API}/channels/${a.channel_id}/messages/${a.message_id}`, {
     method: 'PATCH',
     headers: { Authorization: `Bot ${env.BOT_TOKEN}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ content, components }),
   });
+  if (!res.ok) console.error('[appeal] edit message failed:', res.status, await res.text().catch(() => ''));
 }

@@ -4,7 +4,7 @@ import { addAudit, deletePunishment, endPunishment, getBotConfig, getPunishment,
 import { durationText, itemsText, typeLabel } from '../labels';
 import { PUNISHMENT_TYPES } from '../types';
 import type { Env, Moderator, Punishment, PunishmentItem } from '../types';
-import { addMemberRole, removeMemberRole, getMemberRoles } from '../discord';
+import { addMemberRole, removeMemberRole, getMemberRoles, clearMemberTimeout, unbanMember } from '../discord';
 import { notifyPunishmentCreated, notifyPunishmentEnded, notifyPunishmentRevoked } from '../webhook';
 
 async function body<T>(request: Request): Promise<T> {
@@ -135,6 +135,30 @@ async function applyUnroleActions(env: Env, p: Punishment, mod: Moderator): Prom
   });
 }
 
+/** 结束/撤销处罚时，尽力反向解除 Discord 侧的真实处罚（禁言/封禁）；拔除身份组由定时任务恢复 */
+async function reverseDiscordActions(env: Env, p: Punishment, mod: Moderator): Promise<void> {
+  if (!env.BOT_TOKEN || !env.GUILD_ID) return;
+  if (!/^\d{6,25}$/.test(p.user_id)) return;
+  const notes: string[] = [];
+  for (const item of p.items) {
+    if (item.type === 'MUTE') {
+      const r = await clearMemberTimeout(env.BOT_TOKEN, env.GUILD_ID, p.user_id);
+      notes.push('解除禁言' + (r.ok || r.status === 404 ? '成功' : `失败(${r.status})`));
+    } else if (item.type === 'CUSTOM' && item.label === '封禁') {
+      const r = await unbanMember(env.BOT_TOKEN, env.GUILD_ID, p.user_id);
+      notes.push('解除封禁' + (r.ok || r.status === 404 ? '成功' : `失败(${r.status})`));
+    }
+  }
+  if (notes.length > 0) {
+    await addAudit(env.DB, {
+      actor_id: mod.discord_id,
+      actor_name: mod.username,
+      action: 'PUNISHMENT_REVERSE',
+      detail: `记录#${p.id} 用户 ${p.user_name}（${p.user_id}）反向操作：${notes.join('；')}`,
+    });
+  }
+}
+
 /** GET /api/punishments?type=&status=&q=&moderatorId=&page=&pageSize= */
 export async function handleList(request: Request, env: Env): Promise<Response> {
   const s = await getSession(request, env);
@@ -191,8 +215,7 @@ export async function handleCreate(request: Request, env: Env): Promise<Response
     action: 'PUNISHMENT_CREATE',
     detail: `新增处罚记录：#${p.id} 用户 ${userName}（${userId}）处罚：${itemsText(p.items)} 原因：${reason}`,
   });
-  // 拔除身份组：自动移除指定角色 + 添加违例者角色（失败不影响主流程）
-  await applyUnroleActions(env, p, mod);
+  // 注意：网页端「新增处罚」只做记录登记，不在 Discord 执行；实际处罚请使用 /处罚 指令。
   // 通知管理频道（失败不影响主流程）
   notifyPunishmentCreated(env, p).catch(() => {});
   return json({ item: p }, 201);
@@ -216,6 +239,7 @@ export async function handleEnd(request: Request, env: Env, id: number): Promise
     action: 'PUNISHMENT_END',
     detail: `确认处罚结束：#${p.id} 用户 ${p.user_name}（${p.user_id}）处罚：${itemsText(p.items)}`,
   });
+  await reverseDiscordActions(env, p, mod);
   notifyPunishmentEnded(env, p).catch(() => {});
   return json({ item: p });
 }
@@ -248,6 +272,7 @@ export async function handleRevoke(request: Request, env: Env, id: number): Prom
     action: 'PUNISHMENT_REVOKE',
     detail: `撤销处罚记录：#${p.id} 用户 ${p.user_name}（${p.user_id}）理由：${reason}`,
   });
+  await reverseDiscordActions(env, p, mod);
   notifyPunishmentRevoked(env, p).catch(() => {});
   return json({ item: p });
 }

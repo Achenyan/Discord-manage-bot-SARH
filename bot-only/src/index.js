@@ -143,6 +143,7 @@ client.on('interactionCreate', async (interaction) => {
     const db = loadDb();
     const appeal = db.appeals.find((x) => x.id === Number(m[2]));
     if (!appeal || appeal.status !== 'OPEN') return interaction.reply({ content: '该申诉投票已结束', ephemeral: true });
+    if (interaction.user.id === appeal.appellantId) return interaction.reply({ content: '被处罚人本人不能参与该申诉投票', ephemeral: true });
     if (Date.parse(appeal.closesAt) <= Date.now()) return interaction.reply({ content: '投票已结束', ephemeral: true });
     if (appeal.votes && appeal.votes[interaction.user.id]) return interaction.reply({ content: '你已经投过票了', ephemeral: true });
     appeal.votes = appeal.votes || {};
@@ -159,9 +160,10 @@ client.on('interactionCreate', async (interaction) => {
     if (!hasPermission(interaction.member, roles)) return interaction.reply({ content: '你没有使用 /处罚 的权限（需要「管理」或「版主」身份组）', ephemeral: true });
     const user = interaction.options.getUser('user', true);
     const type = interaction.options.getString('type', true);
-    const days = interaction.options.getInteger('duration', true);
+    let days = interaction.options.getInteger('duration', true);
     const reason = interaction.options.getString('reason', true);
     const image = interaction.options.getAttachment('image', true);
+    if (type === '禁言' && days > 28) days = 28; // Discord Timeout 上限 28 天
     if (!reason.trim()) return interaction.reply({ content: '请填写处罚原因', ephemeral: true });
     if (type === '禁言' && (!days || days <= 0)) return interaction.reply({ content: '禁言必须填写大于 0 的天数', ephemeral: true });
     if (type === '拔除身份组' && !(roles.removeRoleIds || []).filter(Boolean).length) return interaction.reply({ content: '请在 config/roles.json 配置 removeRoleIds', ephemeral: true });
@@ -314,10 +316,16 @@ async function runAppeals() {
   try {
     const db = loadDb();
     let changed = false;
+    // 恢复卡在 PROCESSING 的申诉（进程崩溃等），超 10 分钟退回 OPEN
+    for (const a of db.appeals) {
+      if (a.status === 'PROCESSING' && (!a.processingAt || Date.parse(a.processingAt) < Date.now() - 10 * 60 * 1000)) {
+        a.status = 'OPEN'; a.processingAt = null; changed = true;
+      }
+    }
     for (const a of db.appeals) {
       if (a.status !== 'OPEN' || !a.closesAt || Date.parse(a.closesAt) > Date.now()) continue;
       // 认领，避免重复结算
-      a.status = 'PROCESSING'; changed = true; saveDb(db);
+      a.status = 'PROCESSING'; a.processingAt = new Date().toISOString(); changed = true; saveDb(db);
       const t = tally(a);
       let result;
       if (t.release > t.aggravate) result = 'RELEASE';
@@ -325,9 +333,20 @@ async function runAppeals() {
       else result = 'TIE';
       const p = db.punishments.find((x) => x.id === a.punishmentId);
       try {
-        if (p && result === 'RELEASE') p.status = 'REVOKED';
-        else if (p && result === 'AGGRAVATE' && p.expiresAt) p.expiresAt = new Date(Date.parse(p.expiresAt) + 24 * 3600 * 1000).toISOString();
-      } catch (e) { console.error('申诉结果应用失败：', e.message); }
+        if (result === 'RELEASE') {
+          if (!p || p.status !== 'ACTIVE') result = 'NOEFFECT';
+          else p.status = 'REVOKED';
+        } else if (result === 'AGGRAVATE') {
+          if (!p || !p.expiresAt || p.status !== 'ACTIVE') result = 'NOEFFECT';
+          else p.expiresAt = new Date(Date.parse(p.expiresAt) + 24 * 3600 * 1000).toISOString();
+        }
+      } catch (e) {
+        // 结算失败：退回 OPEN 供下次重试
+        console.error('申诉结果应用失败，将重试：', e.message);
+        a.status = 'OPEN';
+        saveDb(db);
+        continue;
+      }
       a.status = 'CLOSED'; a.result = result; a.closedAt = new Date().toISOString(); a.votesRelease = t.release; a.votesAggravate = t.aggravate;
       changed = true;
       if (a.messageId) {
@@ -335,7 +354,7 @@ async function runAppeals() {
           const guild = await client.guilds.fetch(process.env.GUILD_ID);
           const ch = await guild.channels.fetch(a.channelId);
           const msg = await ch.messages.fetch(a.messageId);
-          const resultText = result === 'RELEASE' ? '解除处罚（申诉通过）' : result === 'AGGRAVATE' ? '罪加一等（原处罚 +1 天）' : '平票，维持原判';
+          const resultText = result === 'RELEASE' ? '解除处罚（申诉通过）' : result === 'AGGRAVATE' ? '罪加一等（原处罚 +1 天）' : result === 'NOEFFECT' ? '维持原判（永久或已结束，无法变更）' : '平票，维持原判';
           await msg.edit({
             content: [`处罚申诉：<@${a.appellantId}> 的申诉投票已结束`, `结果：${resultText}`, `票数：解除处罚 ${t.release} ： 罪加一等 ${t.aggravate}`].join('\n'),
             components: [{ type: 1, components: [

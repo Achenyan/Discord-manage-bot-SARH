@@ -127,6 +127,7 @@ async function openBetsForTarget(env: Env, guildId: string, targetId: string): P
 async function settleBetsWithPnl(env: Env, guildId: string, bets: BetRow[], pnl: number, mult: number): Promise<{ won: number; lost: number }> {
   let won = 0;
   let lost = 0;
+  const targetId = bets.length ? bets[0].target_id : '';
   for (const b of bets) {
     if (pnl < 0) {
       const payout = b.amount * mult;
@@ -134,6 +135,10 @@ async function settleBetsWithPnl(env: Env, guildId: string, bets: BetRow[], pnl:
       await env.DB.prepare("UPDATE stock_bets SET status = 'WON', payout = ?, settled_at = datetime('now') WHERE id = ?").bind(payout, b.id).run();
       won++;
     } else {
+      // 下注者亏损：注金转给被下注的做空者
+      if (targetId) {
+        await refund(env.DB, guildId, targetId, b.amount, `股票观望下注者亏损转入（来自下注者 ${b.bettor_id}）`, 'STOCK_BET_LOSS', null);
+      }
       await env.DB.prepare("UPDATE stock_bets SET status = 'LOST', payout = 0, settled_at = datetime('now') WHERE id = ?").bind(b.id).run();
       lost++;
     }

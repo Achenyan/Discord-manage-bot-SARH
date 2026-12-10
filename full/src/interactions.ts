@@ -28,8 +28,27 @@ import {
   getSeniorityConfig,
   hasSeniorityPermission,
   listShopItems,
+  buildNoticeContent,
+  listWardrobe,
+  equipWardrobeItem,
+  unequipWardrobe,
+  syncWardrobeFromMember,
+  getEquippedItem,
+  businessDate,
+  createRedPacket,
+  grabRedPacket,
+  getRedPacket,
+  listRedPacketClaims,
+  setRedPacketMessage,
+  pickDefaultRemark,
+  applyRoleGrant,
+  type RedPacket,
+  type WardrobeItem,
   type SeniorityConfig,
 } from './seniority';
+import { getStockSeries, getFeePercent, listStockNews, getBetConfig, STOCK_BASE } from './stock';
+import { buySecurities, sellSecurities, getHoldings, openShort, closeShort, getShortQuantity } from './stocktrading';
+import { listShortSellers, placeBet, settleBetsOnSelfClose } from './stockbet';
 import type { Env, PunishmentItem } from './types';
 
 const API = 'https://discord.com/api/v10';
@@ -576,6 +595,10 @@ async function buildShopMessage(env: Env, guildId: string, userId: string, page:
     const n = start + idx + 1;
     const limit = i.per_user_limit == null ? '不限购' : `每人限购 ${i.per_user_limit}`;
     const stock = i.stock == null ? '库存不限' : `库存 ${i.stock}`;
+    if (i.item_type === 'INCOME_CARD') {
+      const days = i.card_days > 0 ? `有效期 ${i.card_days} 天` : '长期有效';
+      return `**${n}. ${i.name}**\n　类型：延迟收益卡 · 价格：${i.price} 资历 · 每日收益：${i.daily_income} 资历 · ${days} · ${stock} · ${limit}`;
+    }
     const role = i.role_id ? ` · 身份组 <@&${i.role_id}>` : '';
     return `**${n}. ${i.name}**\n　价格：${i.price} 资历 · ${stock} · ${limit}${role}`;
   });
@@ -633,6 +656,10 @@ async function handleShopBuy(env: Env, interaction: any, ctx: ExecutionContext):
         const res = await doPurchase(env, guildId, userId, itemId);
         resultMsg = res.message;
         announce = res.announce ?? null;
+        if (res.wardrobeRole) {
+          const mention = await commandMention(env, '荣誉柜');
+          resultMsg += `\n已放入荣誉柜：<@&${res.wardrobeRole}> → ${mention}`;
+        }
       } catch (e) {
         console.error('[shop] purchase error:', e);
         resultMsg = '购买处理失败，请稍后重试';
@@ -711,7 +738,12 @@ async function handleSeniorityCommand(env: Env, interaction: any, ctx: Execution
         if (res.announces && res.announces.length && cfg.announce_channel_id) {
           for (const a of res.announces) await postAnnounce(env, cfg.announce_channel_id, a);
         }
-        await patchOriginal(env, interaction, res.message);
+        let outMsg = res.message;
+        if (res.wonRoles && res.wonRoles.length) {
+          const mention = await commandMention(env, '荣誉柜');
+          outMsg = (outMsg + '\n' + res.wonRoles.map((w) => `中奖：<@&${w.roleId}> → ${mention}`).join('\n')).slice(0, 1900);
+        }
+        await patchOriginal(env, interaction, outMsg);
       })().catch((e) => {
         console.error('[seniority] lottery error:', e);
         return patchOriginal(env, interaction, '抽奖处理异常，请稍后重试');
@@ -721,6 +753,464 @@ async function handleSeniorityCommand(env: Env, interaction: any, ctx: Execution
   }
 
   return jsonResp(ephemeral('未支持的命令'));
+}
+
+// ---------- 红包 ----------
+async function postFollowupMessage(env: Env, interaction: any, body: unknown): Promise<any | null> {
+  try {
+    const res = await fetch(`${API}/webhooks/${interaction.application_id}/${interaction.token}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      console.error('[redpacket] followup failed', res.status, await res.text().catch(() => ''));
+      return null;
+    }
+    return await res.json().catch(() => null);
+  } catch (e) {
+    console.error('[redpacket] followup error', e);
+    return null;
+  }
+}
+
+async function disableRedPacketMessage(env: Env, packet: { channel_id: string | null; message_id: string | null }): Promise<void> {
+  if (!env.BOT_TOKEN || !packet.channel_id || !packet.message_id) return;
+  try {
+    await fetch(`${API}/channels/${packet.channel_id}/messages/${packet.message_id}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bot ${env.BOT_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ components: [{ type: 1, components: [{ type: 2, style: 2, label: '已抢完', custom_id: 'rp_done', disabled: true }] }] }),
+    });
+  } catch (e) {
+    console.error('[redpacket] disable buttons error', e);
+  }
+}
+
+function redPacketEmbed(p: RedPacket, extra?: { done?: boolean }): any {
+  const head = `### <@${p.sender_id}> 发送了拼手气红包`;
+  let desc = `${head}\n**${p.remark}**`;
+  if (extra?.done) desc += '\n\n已抢完';
+  return {
+    description: desc.slice(0, 4000),
+    color: 0xed4245,
+  };
+}
+
+async function finalizeRedPacket(env: Env, gid: string, packetId: number): Promise<void> {
+  const p = await getRedPacket(env.DB, gid, packetId);
+  if (!p) return;
+  const claims = await listRedPacketClaims(env.DB, packetId);
+  const top = claims[0] || null;
+  const cfg = await getSeniorityConfig(env.DB, gid);
+  const luckyId: string | null = top ? top.user_id : null;
+  if (top && cfg.red_packet_lucky_role_id && cfg.red_packet_lucky_duration_minutes > 0) {
+    try {
+      await applyRoleGrant(env, gid, top.user_id, cfg.red_packet_lucky_role_id, cfg.red_packet_lucky_duration_minutes, 'REDPACKET_LUCKY');
+    } catch (e) {
+      console.error('[redpacket] lucky role error', e);
+    }
+  }
+  if (!env.BOT_TOKEN || !p.channel_id) return;
+  if (p.message_id) {
+    try {
+      await fetch(`${API}/channels/${p.channel_id}/messages/${p.message_id}`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bot ${env.BOT_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          embeds: [redPacketEmbed(p, { done: true })],
+          components: [
+            {
+              type: 1,
+              components: [
+                { type: 2, style: 2, label: '已抢完', custom_id: 'rp_done', disabled: true },
+                { type: 2, style: 2, label: '查看领取详情', custom_id: `rp_detail:${p.id}` },
+              ],
+            },
+          ],
+        }),
+      });
+    } catch (e) {
+      console.error('[redpacket] patch done error', e);
+    }
+  }
+  if (luckyId) {
+    try {
+      await fetch(`${API}/channels/${p.channel_id}/messages`, {
+        method: 'POST',
+        headers: { Authorization: `Bot ${env.BOT_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: `<@${p.sender_id}> 发出的红包已抢完，<@${luckyId}> 是手气王`.slice(0, 1900), allowed_mentions: { parse: ['users'] } }),
+      });
+    } catch (e) {
+      console.error('[redpacket] lucky notice error', e);
+    }
+  }
+}
+
+async function handleRedPacketButton(env: Env, interaction: any, ctx: ExecutionContext): Promise<Response> {
+  const cid = String(interaction.data?.custom_id || '');
+  const gid = interaction.guild_id || env.GUILD_ID || '';
+  const userId = interaction.member?.user?.id || interaction.user?.id;
+  if (!gid || !userId) return jsonResp(ephemeral('无法获取用户或服务器信息'));
+  const match = /^rp_(grab|detail):(\d+)$/.exec(cid);
+  if (!match) return jsonResp(ephemeral('未知操作'));
+  const packetId = parseInt(match[2], 10);
+
+  if (match[1] === 'grab') {
+    const r = await grabRedPacket(env, gid, userId, packetId);
+    if (!r.ok) return jsonResp(ephemeral(r.message));
+    if ((r.remaining ?? 0) <= 0) ctx.waitUntil(finalizeRedPacket(env, gid, packetId));
+    return jsonResp(ephemeral(`手气不错，抢到 **${r.amount}** 资历（剩余 ${r.remaining} 个）`));
+  }
+
+  const p = await getRedPacket(env.DB, gid, packetId);
+  if (!p) return jsonResp(ephemeral('红包不存在'));
+  const claims = await listRedPacketClaims(env.DB, packetId);
+  const lines = claims.length ? claims.map((c, i) => `${i + 1}. <@${c.user_id}> +${c.amount}${i === 0 ? '（手气王）' : ''}`).join('\n') : '暂无领取记录';
+  return jsonResp({
+    type: 4,
+    data: {
+      flags: 64,
+      embeds: [
+        {
+          title: '红包领取详情',
+          description: `**${p.remark}**\n个数 ${p.total_count} · 总金额 ${p.total_amount} · 已领 ${claims.length} · 剩余 ${p.remaining_count}`,
+          color: 0xd0c782,
+          fields: [{ name: '领取记录（从多到少）', value: lines.slice(0, 1000) }],
+        },
+      ],
+    },
+  });
+}
+
+// ---------- 荣誉柜 ----------
+async function commandMention(env: Env, name: string): Promise<string> {
+  try {
+    const row = await env.DB.prepare("SELECT value FROM bot_config WHERE key = 'command_ids'").first<{ value: string }>();
+    if (row?.value) {
+      const m = JSON.parse(row.value) as Record<string, string>;
+      if (m && m[name]) return `</${name}:${m[name]}>`;
+    }
+  } catch {
+    /* ignore */
+  }
+  return `/${name}`;
+}
+function fmtUtcTime(s: string): string {
+  const d = new Date(String(s).replace(' ', 'T') + 'Z');
+  if (isNaN(d.getTime())) return s;
+  return d.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+}
+function wardrobeDur(item: WardrobeItem): string {
+  return item.expires_at == null ? '永久' : `到期 ${fmtUtcTime(item.expires_at)}`;
+}
+// 荣誉柜视图：柜内身份组 + 特权指定身份组合并，每页 5 个，全场只能戴一个
+const WARDROBE_PAGE_SIZE = 5;
+async function buildWardrobeData(env: Env, gid: string, userId: string, memberRoleIds: string[], page: number): Promise<{ embeds: any[]; components: any[]; flags: number }> {
+  await syncWardrobeFromMember(env, gid, userId);
+  const items = await listWardrobe(env.DB, gid, userId);
+  const cfg = await getSeniorityConfig(env.DB, gid);
+  const mention = await commandMention(env, '荣誉柜');
+  const onBody = new Set(memberRoleIds);
+  const isPriv = !!(cfg.wardrobe_priv_role_id && memberRoleIds.includes(cfg.wardrobe_priv_role_id));
+  const freeIds = isPriv ? cfg.wardrobe_free_role_ids.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean) : [];
+
+  const entries: { kind: 'i' | 'p'; value: string; name: string; roleId: string; equipped: boolean; expires: string | null }[] = [];
+  for (const it of items) entries.push({ kind: 'i', value: String(it.id), name: it.item_name || it.role_id, roleId: it.role_id, equipped: it.status === 'EQUIPPED', expires: it.expires_at });
+  for (const rid of freeIds) entries.push({ kind: 'p', value: rid, name: '特权身份组', roleId: rid, equipped: onBody.has(rid), expires: null });
+
+  const total = entries.length;
+  const totalPages = Math.max(1, Math.ceil(total / WARDROBE_PAGE_SIZE));
+  let p = Number.isInteger(page) ? page : 0;
+  if (p < 0) p = 0;
+  if (p > totalPages - 1) p = totalPages - 1;
+  const pageEntries = entries.slice(p * WARDROBE_PAGE_SIZE, p * WARDROBE_PAGE_SIZE + WARDROBE_PAGE_SIZE);
+  const lines = pageEntries.length
+    ? pageEntries.map((e, idx) => {
+        const n = p * WARDROBE_PAGE_SIZE + idx + 1;
+        const dur = e.kind === 'i' ? (e.expires ? ` · 到期 ${fmtUtcTime(e.expires)}` : ' · 永久') : '';
+        return `${n}. ${e.name}（<@&${e.roleId}>）${dur} · ${e.equipped ? '**穿戴中**' : '未穿戴'}`;
+      })
+    : ['荣誉柜空空如也。'];
+  if (isPriv && !freeIds.length) lines.push('', '（你拥有特权，但管理员尚未配置可自由穿脱的身份组）');
+  const embeds = [{ title: '荣誉柜', description: lines.join('\n').slice(0, 4000), color: 0xd0c782, footer: { text: `共 ${total} 个 · 第 ${p + 1}/${totalPages} 页 · 同时只能穿戴 1 个 · ${mention}` } }];
+  const components: any[] = [];
+  if (pageEntries.length) {
+    components.push({
+      type: 1,
+      components: pageEntries.map((e, idx) => ({
+        type: 2,
+        style: e.equipped ? 4 : 1,
+        label: `${e.equipped ? '脱下' : '穿戴'} ${p * WARDROBE_PAGE_SIZE + idx + 1}`,
+        custom_id: `wardrobe_do:${p}:${e.kind}:${e.value}`,
+      })),
+    });
+  }
+  components.push({
+    type: 1,
+    components: [
+      { type: 2, style: 2, label: '上一页', custom_id: `wardrobe_page:${p - 1}`, disabled: p <= 0 },
+      { type: 2, style: 2, label: '下一页', custom_id: `wardrobe_page:${p + 1}`, disabled: p >= totalPages - 1 },
+    ],
+  });
+  return { embeds, components: components.slice(0, 5), flags: 64 };
+}
+async function handleWardrobeButton(env: Env, interaction: any): Promise<Response> {
+  const cid = interaction.data?.custom_id || '';
+  const gid = interaction.guild_id || env.GUILD_ID || '';
+  const userId = interaction.member?.user?.id || interaction.user?.id;
+  if (!gid || !userId) return jsonResp(ephemeral('无法获取用户或服务器信息'));
+  const roleArr: string[] = interaction.member?.roles || [];
+  if (cid.startsWith('wardrobe_page:')) {
+    const page = parseInt(cid.split(':')[1], 10);
+    const data = await buildWardrobeData(env, gid, userId, roleArr, page);
+    return jsonResp({ type: 7, data: { embeds: data.embeds, components: data.components } });
+  }
+  const m = /^wardrobe_do:(-?\d+):([ip]):(\d+)$/.exec(cid);
+  if (!m) return jsonResp(ephemeral('未知操作'));
+  const page = parseInt(m[1], 10);
+  const kind = m[2];
+  const value = m[3];
+  const cfg = await getSeniorityConfig(env.DB, gid);
+  const isPriv = !!(cfg.wardrobe_priv_role_id && roleArr.includes(cfg.wardrobe_priv_role_id));
+  const freeIds = cfg.wardrobe_free_role_ids.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+  let resultMsg = '';
+
+  if (kind === 'i') {
+    const itemId = parseInt(value, 10);
+    const item = await env.DB.prepare('SELECT * FROM seniority_wardrobe WHERE id = ? AND guild_id = ? AND user_id = ?').bind(itemId, gid, userId).first<WardrobeItem>();
+    if (!item) return jsonResp(ephemeral('该身份组不在你的荣誉柜里'));
+    if (item.status === 'EQUIPPED') {
+      if (env.BOT_TOKEN) await removeMemberRole(env.BOT_TOKEN, gid, userId, item.role_id);
+      await env.DB.prepare("UPDATE seniority_wardrobe SET status = 'OWNED', updated_at = datetime('now') WHERE id = ?").bind(itemId).run();
+      resultMsg = '已卸下';
+    } else {
+      const r = await equipWardrobeItem(env, gid, userId, itemId);
+      resultMsg = r.message;
+      // 穿上柜内身份组后，脱掉身上其它特权指定身份组（全场只留一个）
+      if (r.ok && env.BOT_TOKEN) {
+        const member = await getMemberRoles(env.BOT_TOKEN, gid, userId);
+        for (const rid of freeIds) {
+          if (rid !== item.role_id && member?.has(rid)) await removeMemberRole(env.BOT_TOKEN, gid, userId, rid);
+        }
+      }
+    }
+  } else {
+    const roleId = value;
+    if (!isPriv) return jsonResp(ephemeral('你没有荣誉柜特权身份组'));
+    if (!freeIds.includes(roleId)) return jsonResp(ephemeral('该身份组不在特权可穿脱列表里'));
+    if (!env.BOT_TOKEN) return jsonResp(ephemeral('Bot 未配置'));
+    const member = await getMemberRoles(env.BOT_TOKEN, gid, userId);
+    const has = !!member && member.has(roleId);
+    if (has) {
+      await removeMemberRole(env.BOT_TOKEN, gid, userId, roleId);
+      resultMsg = '已脱下特权身份组';
+    } else {
+      // 全场只戴一个：先脱掉柜内穿戴中的，再脱掉其它特权指定身份组，最后穿上目标
+      const cur = await getEquippedItem(env.DB, gid, userId);
+      if (cur) {
+        await removeMemberRole(env.BOT_TOKEN, gid, userId, cur.role_id);
+        await env.DB.prepare("UPDATE seniority_wardrobe SET status = 'OWNED', updated_at = datetime('now') WHERE id = ?").bind(cur.id).run();
+      }
+      for (const rid of freeIds) {
+        if (rid !== roleId && member?.has(rid)) await removeMemberRole(env.BOT_TOKEN, gid, userId, rid);
+      }
+      const r = await addMemberRole(env.BOT_TOKEN, gid, userId, roleId);
+      if (!r.ok && r.status !== 404) return jsonResp(ephemeral(`操作失败（${r.status}）`));
+      resultMsg = '已穿上特权身份组';
+    }
+  }
+  let freshRoles = roleArr;
+  if (env.BOT_TOKEN) {
+    const fresh = await getMemberRoles(env.BOT_TOKEN, gid, userId);
+    if (fresh) freshRoles = Array.from(fresh);
+  }
+  const data = await buildWardrobeData(env, gid, userId, freshRoles, page);
+  if (resultMsg) data.embeds[0].description = `**${resultMsg}**\n\n` + (data.embeds[0].description || '');
+  return jsonResp({ type: 7, data: { embeds: data.embeds, components: data.components } });
+}
+
+// ---------- 股票攻略（分页） ----------
+const STOCK_GUIDE_PAGES: { title: string; body: string }[] = [
+  {
+    title: '股票全攻略 · 第 1/5 页 · 资历证券是什么',
+    body: [
+      '**资历**：你的通用货币，签到、抽奖、任务等获得，可在商店消费。',
+      '',
+      '**资历证券**：股票系统里的“标的物”，是用资历按当前“股价”兑换出来的持仓。',
+      '',
+      '**股价**：取股票走势图最新的一个点，单位是「资历/证券」，时不时会推进涨跌。',
+      '',
+      '**关系**：',
+      '· 建仓（做多）= 用资历按当前股价买入证券；',
+      '· 结算（卖出）= 把证券按当前股价卖回成资历；',
+      '· 所以 资历 ↔ 资历证券 是**双向兑换**，兑换比例就是当时的股价。',
+      '',
+      '资历证券本身不计息，你的盈亏来自买入价与卖出价之间的股价差。',
+    ].join('\n'),
+  },
+  {
+    title: '股票全攻略 · 第 2/5 页 · 做多玩法',
+    body: [
+      '**做多 = 低买高卖赚差价。**',
+      '',
+      '**买入**：`/股票建仓 方向:做多 数量:N`',
+      '· 花费 = 向上取整(N × 现价) 资历；**买入不收手续费**。',
+      '',
+      '**卖出**：`/股票结算 方向:做多 数量:N`',
+      '· 成交额 = 向上取整(N × 现价)；',
+      '· 手续费 = 向下取整(成交额 × 手续费%)；',
+      '· 实际到账 = 成交额 − 手续费。',
+      '',
+      '股价上涨 → 你持有的证券更值钱，结算即盈利；股价下跌则亏损。',
+      '',
+      '例：现价 10.5 建仓 4 → 花费 42 资历；涨到 12 结算 4 → 成交额 48，手续费 5% 取 2，到账 46，净赚 4。',
+    ].join('\n'),
+  },
+  {
+    title: '股票全攻略 · 第 3/5 页 · 做空玩法',
+    body: [
+      '**做空 = 在高位借证券大量假卖出，跌了再真买入赚差价。**',
+      '',
+      '**开空**：`/股票建仓 方向:做空 数量:N`',
+      '· 冻结保证金 = 向上取整(N × 现价 × 保证金比例%)（默认 100%）；',
+      '· 另收开空手续费 = 向下取整(成交额 × 手续费%)。',
+      '',
+      '**平仓**：`/股票结算 方向:做空 数量:N`',
+      '· 盈亏 = 向上取整((开仓价 − 现价) × 数量)，跌则赚、涨则亏；',
+      '· 部分平仓按本次平仓数量收阶梯手续费（<3 / 3-10 / >10 三档），全部平仓免手续费；',
+      '· 退还 = 释放保证金 + 盈亏 − 手续费，最低为 0。',
+      '',
+      '**强平**：每次推进后，若浮亏 ≥ 剩余保证金，自动整仓强平、退还 0。',
+      '',
+      '例：现价 10 开空 3，冻结保证金 30；跌到 8 全部平仓，盈亏 6，退还 36（净赚 6）。',
+    ].join('\n'),
+  },
+  {
+    title: '股票全攻略 · 第 4/5 页 · 观望模式',
+    body: [
+      '**观望 = 对做空者下注，赌他做空亏钱。**',
+      '',
+      '**查看做空者**：`/股票观望 模式:查看做空者`',
+      '· 列出当前所有做空者：保证金、爆仓点、结算等待波次数、已下注人数；',
+      '· 仅自己可见，每页 5 人，可翻页。',
+      '· 爆仓点 = 该做空者全部空头仓位被强平的单股价格，价格涨到它就会爆仓。',
+      '',
+      '**下注**：`/股票观望 模式:观望下注 被下注对象:<做空者ID> 下注金额:N`',
+      '· 下注用资历，金额须在后台设定的范围内；下注时立即冻结注金；',
+      '· 每人最多同时对 2 个不同做空者下注，每个做空者限 1 注；不能给自己下注。',
+      '',
+      '**结算**：从下注起，经过 {moves} 次价格波动后结算。',
+      '· 做空者整体浮亏 → 你获得 注金{mult}倍的奖金；',
+      '· 做空者整体浮盈 → 你失去注金；',
+      '· 做空者爆仓 → 其下注者按下注人数瓜分保证金；',
+      '· 做空者提前自行全部平仓 → 按当时盈亏立即结算。',
+      '',
+      '例：赔率 {mult} 倍，你下注 20 对某做空者；{moves} 次价格波动后他整体浮亏 → 你到账 {example}（净赚 {profit}）。',
+    ].join('\n'),
+  },
+  {
+    title: '股票全攻略 · 第 5/5 页 · 手续费与结算',
+    body: [
+      '**手续费比例**：初始值 5%，会根据模拟行规在 1-100% 之间变化，可在 `/股票信息` 查看当前值。',
+      '',
+      '**手续费怎么收**：',
+      '· 做多：建仓不收；卖出结算收 = 向下取整(成交额 × 比例)。',
+      '· 做空：建仓收；平仓部分收阶梯手续费，全部平仓免收。',
+      '',
+      '**取整规则**：',
+      '· 成交额、保证金：向上取整；',
+      '· 手续费：向下取整；',
+      '· 做空平仓盈亏：向上取整。',
+      '',
+      '**结算**：做多卖出、做空平仓都按当前最新股价即时结算到资历余额，并记入流水。',
+      '',
+      '小提示：股价任何时候都可能变，注意仓位与保证金，做空爆仓会亏掉该仓位保证金。',
+      '',
+      '||老实赚钱，很枯燥吧||',
+    ].join('\n'),
+  },
+];
+
+function stockGuideData(page: number, vars?: { moves?: number; mult?: number }): { embeds: any[]; components: any[] } {
+  const total = STOCK_GUIDE_PAGES.length;
+  let p = Number.isInteger(page) ? page : 0;
+  if (p < 0) p = 0;
+  if (p > total - 1) p = total - 1;
+  const pg = STOCK_GUIDE_PAGES[p];
+  const moves = vars?.moves && vars.moves > 0 ? vars.moves : 3;
+  const mult = vars?.mult && vars.mult > 0 ? vars.mult : 2;
+  const example = 20 * mult;
+  const profit = example - 20;
+  const body = pg.body
+    .replace(/\{moves\}/g, String(moves))
+    .replace(/\{mult\}/g, String(mult))
+    .replace(/\{example\}/g, String(example))
+    .replace(/\{profit\}/g, String(profit));
+  const embed = { title: pg.title, description: body.slice(0, 4000), color: 0x3fb950, footer: { text: `第 ${p + 1}/${total} 页 · /股票攻略` } };
+  const components = [
+    {
+      type: 1,
+      components: [
+        { type: 2, style: 2, label: '上一页', custom_id: `stockguide:${p - 1}`, disabled: p <= 0 },
+        { type: 2, style: 2, label: '下一页', custom_id: `stockguide:${p + 1}`, disabled: p >= total - 1 },
+      ],
+    },
+  ];
+  return { embeds: [embed], components };
+}
+
+async function handleStockGuideButton(env: Env, interaction: any): Promise<Response> {
+  const cid = String(interaction.data?.custom_id || '');
+  const gid = interaction.guild_id || env.GUILD_ID || '';
+  const m = /^stockguide:(-?\d+)$/.exec(cid);
+  const page = m ? parseInt(m[1], 10) : 0;
+  let vars: { moves?: number; mult?: number } | undefined;
+  if (gid) {
+    const cfg = await getBetConfig(env.DB, gid).catch(() => null);
+    if (cfg) vars = { moves: cfg.settle_moves, mult: cfg.payout_multiplier };
+  }
+  const data = stockGuideData(page, vars);
+  return jsonResp({ type: 7, data: { embeds: data.embeds, components: data.components } });
+}
+
+// ---------- 股票观望（查看做空者 / 下注） ----------
+const STOCK_WATCH_PAGE_SIZE = 5;
+async function stockWatchData(env: Env, gid: string, page: number): Promise<{ embeds: any[]; components: any[] }> {
+  const sellers = await listShortSellers(env, gid);
+  const cfg = await getBetConfig(env.DB, gid);
+  const total = sellers.length;
+  const totalPages = Math.max(1, Math.ceil(total / STOCK_WATCH_PAGE_SIZE));
+  let p = Number.isInteger(page) ? page : 0;
+  if (p < 0) p = 0;
+  if (p > totalPages - 1) p = totalPages - 1;
+  const slice = sellers.slice(p * STOCK_WATCH_PAGE_SIZE, p * STOCK_WATCH_PAGE_SIZE + STOCK_WATCH_PAGE_SIZE);
+  const blocks = slice.map((s, idx) => {
+    const n = p * STOCK_WATCH_PAGE_SIZE + idx + 1;
+    return `${n}，<@${s.user_id}> 保证金：${s.margin}  爆仓点：${s.liquidation_price}\n\`下次结算盈亏时间：${cfg.settle_moves}次价格波动后 已下注人数：${s.bettors}\``;
+  });
+  const desc = blocks.length ? blocks.join('\n\n') : '当前没有人做空。';
+  const embed = { title: '目前做空者', description: desc.slice(0, 4000), color: 0xed4245, footer: { text: `第 ${p + 1}/${totalPages} 页 · 共 ${total} 位做空者 · 赔率 ${cfg.payout_multiplier} 倍 · 下注范围 ${cfg.bet_min}-${cfg.bet_max}` } };
+  const components = [
+    {
+      type: 1,
+      components: [
+        { type: 2, style: 2, label: '上一页', custom_id: `stockwatch:${p - 1}`, disabled: p <= 0 },
+        { type: 2, style: 2, label: '下一页', custom_id: `stockwatch:${p + 1}`, disabled: p >= totalPages - 1 },
+      ],
+    },
+  ];
+  return { embeds: [embed], components };
+}
+
+async function handleStockWatchButton(env: Env, interaction: any): Promise<Response> {
+  const cid = String(interaction.data?.custom_id || '');
+  const gid = interaction.guild_id || env.GUILD_ID || '';
+  const m = /^stockwatch:(-?\d+)$/.exec(cid);
+  const page = m ? parseInt(m[1], 10) : 0;
+  if (!gid) return jsonResp(ephemeral('无法获取服务器信息'));
+  const data = await stockWatchData(env, gid, page);
+  return jsonResp({ type: 7, data: { embeds: data.embeds, components: data.components } });
 }
 
 // ---------- 入口 ----------
@@ -746,6 +1236,10 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx: 
   // 按钮交互：商店购买/翻页 或 申诉投票
   if (interaction.type === 3) {
     const cid = interaction.data?.custom_id || '';
+    if (cid.startsWith('rp_')) return await handleRedPacketButton(env, interaction, ctx);
+    if (cid.startsWith('stockguide:')) return await handleStockGuideButton(env, interaction);
+    if (cid.startsWith('stockwatch:')) return await handleStockWatchButton(env, interaction);
+    if (cid.startsWith('wardrobe_')) return await handleWardrobeButton(env, interaction);
     if (cid.startsWith('shop_buy:')) return await handleShopBuy(env, interaction, ctx);
     if (cid.startsWith('shop_page:')) return await handleShopPage(env, interaction);
     return await handleAppealVote(env, interaction);
@@ -766,6 +1260,243 @@ export async function handleDiscordInteraction(request: Request, env: Env, ctx: 
   if (interaction.type === 2 && interaction.data?.name === '申诉') {
     const cfg = await getBotConfig(env.DB);
     return await handleAppealCommand(env, interaction, cfg);
+  }
+
+  // /公示：任何成员可用，仅自己可见（ephemeral），只读；先 defer 再编辑，避免首响超时
+  if (interaction.type === 2 && interaction.data?.name === '公示') {
+    const gid = interaction.guild_id || env.GUILD_ID || '';
+    if (!gid) return jsonResp({ type: 4, data: { content: '无法确定当前服务器，请稍后重试', flags: 64, allowed_mentions: { parse: [] } } });
+    const appId = interaction.application_id;
+    const token = interaction.token;
+    ctx.waitUntil(
+      (async () => {
+        let content = '公示读取失败，请稍后重试';
+        let allowed: any = { parse: [] };
+        try {
+          const notice = await buildNoticeContent(env, gid);
+          content = notice.content;
+          // Discord 要求 parse 与 roles 互斥：只允许列出的身份组（不解析其它任何提及）
+          allowed = notice.roleIds.length ? { parse: [], roles: notice.roleIds } : { parse: [] };
+        } catch (e) {
+          console.error('[seniority] notice error:', e);
+        }
+        try {
+          const res = await fetch(`${API}/webhooks/${appId}/${token}/messages/@original`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content, allowed_mentions: allowed }),
+          });
+          if (!res.ok) console.error('[seniority] notice patch failed:', res.status, await res.text().catch(() => ''));
+        } catch (e) {
+          console.error('[seniority] notice patch error:', e);
+        }
+      })()
+    );
+    return jsonResp({ type: 5, data: { flags: 64 } });
+  }
+
+  // /荣誉柜：任何成员可用，仅自己可见；查看并穿戴身份组
+  if (interaction.type === 2 && interaction.data?.name === '荣誉柜') {
+    const gid = interaction.guild_id || env.GUILD_ID || '';
+    const userId = interaction.member?.user?.id || interaction.user?.id;
+    if (!gid || !userId) return jsonResp({ type: 4, data: { content: '无法获取用户或服务器信息', flags: 64 } });
+    const memberRoles: string[] = interaction.member?.roles || [];
+    const data = await buildWardrobeData(env, gid, userId, memberRoles, 0);
+    return jsonResp({ type: 4, data });
+  }
+
+  // /发红包：任何成员可用；公开消息
+  if (interaction.type === 2 && interaction.data?.name === '发红包') {
+    const gid = interaction.guild_id || env.GUILD_ID || '';
+    const userId = interaction.member?.user?.id || interaction.user?.id;
+    const userName = interaction.member?.user?.username || interaction.user?.username || '';
+    if (!gid || !userId) return jsonResp({ type: 4, data: { content: '无法获取用户或服务器信息', flags: 64 } });
+    const opts: any[] = interaction.data.options || [];
+    const count = Number(opts.find((o) => o.name === 'count')?.value ?? 0);
+    const amount = Number(opts.find((o) => o.name === 'amount')?.value ?? 0);
+    const remarkRaw = String(opts.find((o) => o.name === 'remark')?.value ?? '').trim();
+    const cfg = await getSeniorityConfig(env.DB, gid);
+    const remark = remarkRaw || pickDefaultRemark(cfg.red_packet_default_remarks);
+    const day = businessDate(cfg.timezone || 'Asia/Shanghai');
+    const r = await createRedPacket(env, gid, userId, userName, count, amount, remark, day, cfg);
+    if (!r.ok) return jsonResp(ephemeral(r.message));
+    const packetId = r.id as number;
+    ctx.waitUntil(
+      (async () => {
+        const packet = await getRedPacket(env.DB, gid, packetId);
+        const msg = await postFollowupMessage(env, interaction, {
+          embeds: packet ? [redPacketEmbed(packet)] : [],
+          components: [
+            {
+              type: 1,
+              components: [
+                { type: 2, style: 1, label: '抢红包', custom_id: `rp_grab:${packetId}` },
+                { type: 2, style: 2, label: '查看领取详情', custom_id: `rp_detail:${packetId}` },
+              ],
+            },
+          ],
+        });
+        if (msg?.id) {
+          await setRedPacketMessage(env.DB, packetId, String(msg.id), String(interaction.channel_id || ''));
+        } else {
+          await patchOriginal(env, interaction, '红包已创建，但发送消息失败，请检查 Bot 权限');
+        }
+      })().catch((e) => {
+        console.error('[redpacket] send error', e);
+        return patchOriginal(env, interaction, '红包发送失败，请稍后重试');
+      })
+    );
+    return jsonResp({ type: 5, data: {} });
+  }
+
+  // /股票信息：查询行情摘要
+  const fmtStock = (v: unknown) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return '-';
+    return String(Math.round(n * 10000) / 10000);
+  };
+  if (interaction.type === 2 && interaction.data?.name === '股票信息') {
+    const gid = interaction.guild_id || env.GUILD_ID || '';
+    const userId = interaction.member?.user?.id || interaction.user?.id;
+    if (!gid || !userId) return jsonResp(ephemeral('无法获取用户或服务器信息'));
+    const [series, fee, news, holdings] = await Promise.all([
+      getStockSeries(env.DB, gid),
+      getFeePercent(env.DB, gid),
+      listStockNews(env.DB, gid, 1),
+      getHoldings(env, gid, userId),
+    ]);
+    const shortQty = await getShortQuantity(env, gid, userId);
+    const last = series[series.length - 1] || { value: STOCK_BASE, delta: 0 };
+    const prevPoint = series.length >= 2 ? series[series.length - 2] : null;
+    const price = Number(last.value);
+    const prevPrice = prevPoint ? Number(prevPoint.value) : price;
+    const delta = Number(last.delta ?? 0);
+    const deltaText = `${delta >= 0 ? '+' : ''}${fmtStock(delta)}`;
+    const newsText = news && news.length ? news[0].content : '暂无';
+    const origin = env.ORIGIN ?? 'https://fs.achenyan.xyz';
+    const stockUrl = `${origin}/gupiao/`;
+    const desc = [
+      `当前资历证券价格：${fmtStock(price)}`,
+      `上轮资历证券价格：${fmtStock(prevPrice)}`,
+      `本次涨跌：${deltaText}`,
+      '',
+      `当前买卖手续费：${fee}%`,
+      '',
+      `__当期新闻：${newsText}__`,
+      '',
+      `[点这里](${stockUrl})打开详细走势图`,
+    ].join('\n');
+    return jsonResp({
+      type: 4,
+      data: {
+        embeds: [{ title: '股票详情摘要', description: desc.slice(0, 4000), color: 0xed4245, footer: { text: `你当前持有：做多：${holdings} 证券  做空：${shortQty} 证券` } }],
+        flags: 64,
+      },
+    });
+  }
+
+  // /股票建仓（做多 / 做空）
+  if (interaction.type === 2 && interaction.data?.name === '股票建仓') {
+    const gid = interaction.guild_id || env.GUILD_ID || '';
+    const userId = interaction.member?.user?.id || interaction.user?.id;
+    if (!gid || !userId) return jsonResp(ephemeral('无法获取用户或服务器信息'));
+    const opts: any[] = interaction.data.options || [];
+    const direction = String(opts.find((o) => o.name === '方向')?.value ?? '做多');
+    const qty = Number(opts.find((o) => o.name === '数量')?.value ?? 0);
+    if (direction === '做空') {
+      const r = await openShort(env, gid, userId, qty);
+      if (!r.ok) return jsonResp(ephemeral(r.message));
+      const feeLine = r.fee && r.fee > 0 ? `保证金 ${r.margin} 资历 · 手续费 ${r.fee}` : `保证金 ${r.margin} 资历`;
+      const lines = [
+        `做空成功：开空 ${r.quantity} 证券`,
+        feeLine,
+        `\`当前余额：${r.balance} 资历 · 空头持仓：${r.shortQuantity} 证券\``,
+      ].join('\n');
+      return jsonResp({ type: 4, data: { embeds: [{ title: '做空结果', description: lines.slice(0, 4000), color: 0xed4245 }], flags: 64 } });
+    }
+    const r = await buySecurities(env, gid, userId, qty);
+    if (!r.ok) return jsonResp(ephemeral(r.message));
+    const lines = [
+      `建仓成功：买入 ${r.quantity} 证券`,
+      `花费 ${r.amount} 资历`,
+      '（买入不收手续费）',
+      `\`当前余额：${r.balance} 资历 · 持有：${r.holdings} 证券\``,
+    ].join('\n');
+    return jsonResp({ type: 4, data: { embeds: [{ title: '建仓结果', description: lines.slice(0, 4000), color: 0xed4245 }], flags: 64 } });
+  }
+
+  // /股票结算（做多卖出 / 做空平仓）
+  if (interaction.type === 2 && interaction.data?.name === '股票结算') {
+    const gid = interaction.guild_id || env.GUILD_ID || '';
+    const userId = interaction.member?.user?.id || interaction.user?.id;
+    if (!gid || !userId) return jsonResp(ephemeral('无法获取用户或服务器信息'));
+    const opts: any[] = interaction.data.options || [];
+    const direction = String(opts.find((o) => o.name === '方向')?.value ?? '做多');
+    const qty = Number(opts.find((o) => o.name === '数量')?.value ?? 0);
+    if (direction === '做空') {
+      const r = await closeShort(env, gid, userId, qty);
+      if (!r.ok) return jsonResp(ephemeral(r.message));
+      if ((r.shortQuantity ?? 0) === 0) {
+        await settleBetsOnSelfClose(env, gid, userId, Number(r.pnl ?? 0)).catch(() => null);
+      }
+      const pnl = Number(r.pnl ?? 0);
+      const pnlText = `${pnl >= 0 ? '+' : ''}${pnl}`;
+      const feeText = r.fee && r.fee > 0 ? `手续费 ${r.fee}（${r.feeRate}%，部分平仓）` : '手续费 0（全平免收）';
+      const lines = [
+        `结算成功：平掉空头 ${r.quantity} 证券`,
+        `盈亏 ${pnlText} 资历 · ${feeText} · 退还 ${r.refund} 资历`,
+        r.liquidated ? '（浮亏已达保证金，按爆仓处理，退还 0）' : '',
+        `\`当前余额：${r.balance} 资历 · 空头持仓：${r.shortQuantity} 证券\``,
+      ].filter(Boolean).join('\n');
+      return jsonResp({ type: 4, data: { embeds: [{ title: '结算结果', description: lines.slice(0, 4000), color: 0xed4245 }], flags: 64 } });
+    }
+    const r = await sellSecurities(env, gid, userId, qty);
+    if (!r.ok) return jsonResp(ephemeral(r.message));
+    const lines = [
+      `结算成功：卖出 ${r.quantity} 证券`,
+      `成交额 ${r.base} 资历 - 手续费 ${r.fee}（${r.feePercent}%）= 实际到账 ${r.amount} 资历`,
+      `\`当前余额：${r.balance} 资历 · 持有：${r.holdings} 证券\``,
+    ].join('\n');
+    return jsonResp({ type: 4, data: { embeds: [{ title: '结算结果', description: lines.slice(0, 4000), color: 0xed4245 }], flags: 64 } });
+  }
+
+  // /股票攻略
+  if (interaction.type === 2 && interaction.data?.name === '股票攻略') {
+    const gid = interaction.guild_id || env.GUILD_ID || '';
+    let vars: { moves?: number; mult?: number } | undefined;
+    if (gid) {
+      const cfg = await getBetConfig(env.DB, gid).catch(() => null);
+      if (cfg) vars = { moves: cfg.settle_moves, mult: cfg.payout_multiplier };
+    }
+    const data = stockGuideData(0, vars);
+    return jsonResp({ type: 4, data: { embeds: data.embeds, components: data.components, flags: 64 } });
+  }
+
+  // /股票观望
+  if (interaction.type === 2 && interaction.data?.name === '股票观望') {
+    const gid = interaction.guild_id || env.GUILD_ID || '';
+    const userId = interaction.member?.user?.id || interaction.user?.id;
+    if (!gid || !userId) return jsonResp(ephemeral('无法获取用户或服务器信息'));
+    const opts: any[] = interaction.data.options || [];
+    const mode = String(opts.find((o) => o.name === '模式')?.value ?? '查看做空者');
+    if (mode === '查看做空者') {
+      const data = await stockWatchData(env, gid, 0);
+      return jsonResp({ type: 4, data: { embeds: data.embeds, components: data.components, flags: 64 } });
+    }
+    const targetRaw = String(opts.find((o) => o.name === '被下注对象')?.value ?? '').trim();
+    const amount = Number(opts.find((o) => o.name === '下注金额')?.value ?? 0);
+    const tm = targetRaw.match(/\d{15,25}/);
+    if (!tm) return jsonResp(ephemeral('请填写被下注做空者的用户 ID 或 @提及'));
+    const targetId = tm[0];
+    const cfg = await getBetConfig(env.DB, gid);
+    const r = await placeBet(env, gid, userId, targetId, amount, cfg);
+    if (!r.ok) return jsonResp(ephemeral(r.message));
+    const lines = [
+      `下注成功：对 <@${targetId}> 下注 ${r.amount} 资历`,
+      `若 ${r.settleMoves} 次价格波动后其整体浮亏 → 得 ${r.multiplier} 倍注金；整体浮盈 → 失去注金；若爆仓 → 与其它下注者瓜分其保证金`,
+      `\`当前余额：${r.balance} 资历\``,
+    ].join('\n');
+    return jsonResp({ type: 4, data: { embeds: [{ title: '下注结果', description: lines.slice(0, 4000), color: 0xed4245 }], flags: 64 } });
   }
 
   if (interaction.type === 2 && ['签到', '抽奖', '商店', '资历'].includes(interaction.data?.name)) {

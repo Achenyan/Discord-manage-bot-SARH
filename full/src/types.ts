@@ -22,6 +22,8 @@ export interface Env {
   DISCORD_PUBLIC_KEY?: string;
   /** 可选：R2 桶，用于持久化保存处罚/申诉证据（未绑定则退回原始 URL） */
   EVIDENCE?: R2Bucket;
+  /** 热度 bot 推送日榜的共享密钥（HMAC-SHA256） */
+  HEAT_WEBHOOK_SECRET?: string;
 }
 
 /** 会话载荷（HMAC 签名的 Cookie） */

@@ -1,4 +1,4 @@
-# 一键部署脚本（应用远程 D1 迁移 v3→v13 + 发布 Worker）
+# 一键部署脚本（应用远程 D1 迁移 v3→v17 + 发布 Worker）
 # 前提：已通过 `wrangler login` 或设置 $env:CLOUDFLARE_API_TOKEN 完成认证
 $ErrorActionPreference = 'Continue'
 Push-Location $PSScriptRoot
@@ -15,7 +15,26 @@ $migrations = @(
   'migration-v10-seniority.sql',
   'migration-v11-lottery-blank-prize.sql',
   'migration-v12-seniority-test-mode.sql',
-  'migration-v13-checkin-rewards.sql'
+  'migration-v13-checkin-rewards.sql',
+  'migration-v14-shop-item-sort.sql',
+  'migration-v15-notice-announcement.sql',
+  'migration-v16-income-cards.sql',
+  'migration-v17-shop-restock.sql',
+  'migration-v18-activities.sql',
+  'migration-v19-wardrobe.sql',
+  'migration-v20-wardrobe-backfill.sql',
+  'migration-v21-wardrobe-privilege.sql',
+  'migration-v22-tasks.sql',
+  'migration-v23-heat-pushes.sql',
+  'migration-v24-seniority-access.sql',
+  'migration-v25-seniority-perms.sql',
+  'migration-v26-red-packets.sql',
+  'migration-v27-red-packet-lucky.sql',
+  'migration-v28-stock.sql',
+  'migration-v29-stock-fee-news.sql',
+  'migration-v30-stock-holdings.sql',
+  'migration-v31-stock-short.sql',
+  'migration-v32-stock-bets.sql'
 )
 foreach ($m in $migrations) {
   Write-Host "== 应用迁移 $m =="

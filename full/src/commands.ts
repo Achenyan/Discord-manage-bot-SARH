@@ -73,6 +73,117 @@ export const BALANCE_COMMAND = {
   options: [],
 };
 
+/** /公示 指令定义（任何成员可用，回复仅自己可见） */
+export const NOTICE_COMMAND = {
+  name: '公示',
+  description: '查看奖池/商店活动通知与卡池概率（仅自己可见）',
+  options: [],
+};
+
+/** /荣誉柜 指令定义（查看并穿戴获得的身份组，同时只能穿一个） */
+export const WARDROBE_COMMAND = {
+  name: '荣誉柜',
+  description: '查看并穿戴你获得的身份组（同时只能穿一个）',
+  options: [],
+};
+
+/** /发红包 指令定义（拼手气红包，公开可见） */
+export const RED_PACKET_COMMAND = {
+  name: '发红包',
+  description: '发一个拼手气红包（所有人可见）',
+  options: [
+    { type: 4, name: 'count', description: '红包个数（1-99）', required: true, min_value: 1, max_value: 99 },
+    { type: 4, name: 'amount', description: '红包总金额（资历，1-1000）', required: true, min_value: 1, max_value: 1000 },
+    { type: 3, name: 'remark', description: '红包备注（留空自动填充）', required: false, max_length: 50 },
+  ],
+};
+
+/** /股票信息 指令定义（查看股票详情摘要） */
+export const STOCK_COMMAND = {
+  name: '股票信息',
+  description: '查看资历证券行情摘要',
+  options: [],
+};
+
+/** /股票建仓 指令定义（做多买入 / 保证金做空） */
+export const STOCK_BUY_COMMAND = {
+  name: '股票建仓',
+  description: '按当前价格建仓（做多买入或做空）',
+  options: [
+    {
+      type: 3,
+      name: '方向',
+      description: '选择做多或做空',
+      required: true,
+      choices: [
+        { name: '做多', value: '做多' },
+        { name: '做空', value: '做空' },
+      ],
+    },
+    { type: 4, name: '数量', description: '建仓数量（证券）', required: true, min_value: 1 },
+  ],
+};
+
+/** /股票结算 指令定义（做多卖出 / 做空平仓） */
+export const STOCK_SELL_COMMAND = {
+  name: '股票结算',
+  description: '按当前价格结算（做多卖出或做空平仓）',
+  options: [
+    {
+      type: 3,
+      name: '方向',
+      description: '选择做多或做空',
+      required: true,
+      choices: [
+        { name: '做多', value: '做多' },
+        { name: '做空', value: '做空' },
+      ],
+    },
+    { type: 4, name: '数量', description: '结算数量（证券）', required: true, min_value: 1 },
+  ],
+};
+
+/** /股票做空 指令定义（保证金空头） */
+export const STOCK_SHORT_COMMAND = {
+  name: '股票做空',
+  description: '按当前价格开空资历证券（保证金模式）',
+  options: [{ type: 4, name: '数量', description: '做空数量（证券）', required: true, min_value: 1 }],
+};
+
+/** /股票平仓 指令定义（平空头仓位） */
+export const STOCK_COVER_COMMAND = {
+  name: '股票平仓',
+  description: '平掉空头仓位（按当前价格结算）',
+  options: [{ type: 4, name: '数量', description: '平仓数量（证券）', required: true, min_value: 1 }],
+};
+
+/** /股票攻略 指令定义（分页玩法说明） */
+export const STOCK_GUIDE_COMMAND = {
+  name: '股票攻略',
+  description: '查看资历证券股票系统全攻略（分页）',
+  options: [],
+};
+
+/** /股票观望 指令定义（查看做空者 / 对做空者下注） */
+export const STOCK_WATCH_COMMAND = {
+  name: '股票观望',
+  description: '查看做空者名单，或对某个做空者下注',
+  options: [
+    {
+      type: 3,
+      name: '模式',
+      description: '查看做空者 / 观望下注',
+      required: true,
+      choices: [
+        { name: '查看做空者', value: '查看做空者' },
+        { name: '观望下注', value: '观望下注' },
+      ],
+    },
+    { type: 3, name: '被下注对象', description: '下注时填做空者的用户 ID 或 @提及', required: false },
+    { type: 4, name: '下注金额', description: '下注金额（资历）', required: false, min_value: 1 },
+  ],
+};
+
 /** 统一的指令注册清单（Guild 级全量 PUT 使用；勿在此清单外单独注册，否则会被全量覆盖） */
 export const BOT_COMMANDS = [
   PUNISH_COMMAND,
@@ -81,6 +192,14 @@ export const BOT_COMMANDS = [
   LOTTERY_COMMAND,
   SHOP_COMMAND,
   BALANCE_COMMAND,
+  NOTICE_COMMAND,
+  WARDROBE_COMMAND,
+  RED_PACKET_COMMAND,
+  STOCK_COMMAND,
+  STOCK_BUY_COMMAND,
+  STOCK_SELL_COMMAND,
+  STOCK_GUIDE_COMMAND,
+  STOCK_WATCH_COMMAND,
 ];
 
 /** GET /api/bot/setup —— 注册 guild 指令并设置交互端点（幂等，可重复调用；PUT 后用回读结果校验） */
@@ -123,6 +242,17 @@ export async function handleBotSetup(env: Env): Promise<Response> {
     }
   } catch (e) {
     commandVerifyError = String(e);
+  }
+
+  // 保存指令 ID（用于“去更换”的命令提及 </荣誉柜:ID>）
+  if (commands) {
+    const map: Record<string, string> = {};
+    for (const c of commands) map[c.name] = c.id;
+    try {
+      await env.DB.prepare("INSERT INTO bot_config (key, value, updated_at) VALUES ('command_ids', ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')").bind(JSON.stringify(map)).run();
+    } catch (e) {
+      console.error('[setup] save command ids error', e);
+    }
   }
 
   // 3) 设置 interactions endpoint URL（Discord 会立刻发 PING 校验）

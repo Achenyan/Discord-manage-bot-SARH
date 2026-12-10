@@ -16,7 +16,17 @@ import {
   listPending,
   retryPending,
   testGrantToUser,
+  reorderShopItems,
+  listActivities,
+  settleActivity,
+  getModeratorPerms,
+  setModeratorPerms,
+  listModeratorPerms,
+  normalizePerms,
+  SENIORITY_PERMS,
+  type SeniorityPerm,
 } from '../seniority';
+import { listTasks, saveTask, deleteTask, listHeatPushes, confirmHeatPush, rejectHeatPush } from '../tasks';
 import type { Env } from '../types';
 
 const ID_RE = /^\d{6,25}$/;
@@ -33,6 +43,22 @@ async function requireAdmin(request: Request, env: Env) {
   return { ok: true as const, mod: s.moderator };
 }
 
+/** 资历板块逐人权限：owner 恒可；管理员需被勾选对应权限 */
+async function requireSeniorityPerm(request: Request, env: Env, perm: SeniorityPerm) {
+  const s = await getSession(request, env);
+  if (!s.ok) return { ok: false as const, res: jsonError(s.reason === 'unauthorized' ? 403 : 401, s.reason === 'unauthorized' ? '无管理权限' : '未登录') };
+  if (s.moderator.role === 'owner') return { ok: true as const, mod: s.moderator, canEdit: true, perms: [...SENIORITY_PERMS] as string[] };
+  const gid = guildId(env);
+  const perms = gid ? await getModeratorPerms(env.DB, gid, s.moderator.discord_id) : [];
+  if (!perms.includes(perm)) return { ok: false as const, res: jsonError(403, '无该资历操作权限') };
+  return { ok: true as const, mod: s.moderator, canEdit: perm !== 'view', perms };
+}
+
+/** 兼容旧调用：查看权限 */
+async function requireSeniorityRead(request: Request, env: Env) {
+  return requireSeniorityPerm(request, env, 'view');
+}
+
 function guildId(env: Env): string {
   return env.GUILD_ID ?? '';
 }
@@ -45,7 +71,7 @@ function numOrNull(v: unknown): number | null {
 
 /** GET /api/seniority/config —— 读取配置 + 奖品 + 商品 + 登记人数 */
 export async function handleGetConfig(request: Request, env: Env): Promise<Response> {
-  const g = await requireOwner(request, env);
+  const g = await requireSeniorityRead(request, env);
   if (!g.ok) return g.res;
   const gid = guildId(env);
   if (!gid) return jsonError(400, '未配置 GUILD_ID');
@@ -60,7 +86,7 @@ export async function handleGetConfig(request: Request, env: Env): Promise<Respo
 
 /** PUT /api/seniority/config */
 export async function handleSaveConfig(request: Request, env: Env): Promise<Response> {
-  const g = await requireOwner(request, env);
+  const g = await requireSeniorityPerm(request, env, 'config');
   if (!g.ok) return g.res;
   const gid = guildId(env);
   if (!gid) return jsonError(400, '未配置 GUILD_ID');
@@ -121,6 +147,35 @@ export async function handleSaveConfig(request: Request, env: Env): Promise<Resp
     if (!activityBlessing) return jsonError(400, '活动奖励大于 0 时，活动祝福文案必填');
     if (actStart == null || actEnd == null) return jsonError(400, '活动奖励大于 0 时，活动开始/结束时间必填');
   }
+  // 公示公告（允许空串与多行；去首尾空白；≤1500 字）
+  const notice = (b.notice_announcement === undefined ? current.notice_announcement : String(b.notice_announcement ?? '')).trim();
+  if (notice.length > 1500) return jsonError(400, '公示公告不超过 1500 字');
+  // 荣誉柜特权：特权身份组 + 可自由穿脱的指定身份组
+  const privRole = (b.wardrobe_priv_role_id === undefined ? current.wardrobe_priv_role_id : String(b.wardrobe_priv_role_id ?? '')).trim();
+  if (privRole && !ID_RE.test(privRole)) return jsonError(400, '特权身份组 ID 格式不正确（应为数字 ID）');
+  const freeRaw = (b.wardrobe_free_role_ids === undefined ? current.wardrobe_free_role_ids : String(b.wardrobe_free_role_ids ?? ''));
+  const freeIds = freeRaw.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+  for (const id of freeIds) if (!ID_RE.test(id)) return jsonError(400, '指定身份组 ID 格式不正确（应为数字 ID）');
+  if (freeIds.length > 100) return jsonError(400, '指定身份组最多 100 个');
+  const freeStr = freeIds.join(',');
+  const access = (b.seniority_access === undefined ? current.seniority_access || 'OWNER' : String(b.seniority_access || 'OWNER')).toUpperCase();
+  if (access !== 'OWNER' && access !== 'ADMIN') return jsonError(400, '可访问权限只能是 OWNER 或 ADMIN');
+  // 红包系统
+  const rpEnabled = b.red_packet_enabled === undefined ? current.red_packet_enabled : b.red_packet_enabled ? 1 : 0;
+  const rpDaily = b.red_packet_daily_limit === undefined ? current.red_packet_daily_limit : numOrNull(b.red_packet_daily_limit) ?? 0;
+  if (!Number.isInteger(rpDaily) || rpDaily < 0 || rpDaily > 99) return jsonError(400, '每天最多发红包数须为 0-99 的整数（0=不限）');
+  const rpMaxCount = b.red_packet_max_count === undefined ? current.red_packet_max_count : numOrNull(b.red_packet_max_count) ?? 99;
+  if (!Number.isInteger(rpMaxCount) || rpMaxCount < 1 || rpMaxCount > 99) return jsonError(400, '红包个数上限须为 1-99 的整数');
+  const rpMaxAmount = b.red_packet_max_amount === undefined ? current.red_packet_max_amount : numOrNull(b.red_packet_max_amount) ?? 1000;
+  if (!Number.isInteger(rpMaxAmount) || rpMaxAmount < 1 || rpMaxAmount > 1000) return jsonError(400, '红包金额上限须为 1-1000 的整数');
+  const rpRemarks = (b.red_packet_default_remarks === undefined ? current.red_packet_default_remarks : String(b.red_packet_default_remarks ?? '')).trim();
+  const rpRemarkList = rpRemarks.split('|').map((s) => s.trim()).filter(Boolean);
+  if (rpRemarks.length > 60) return jsonError(400, '默认备注不超过 60 字');
+  if (rpRemarkList.length > 3) return jsonError(400, '默认备注最多 3 条（用 | 分隔）');
+  const luckyRole = (b.red_packet_lucky_role_id === undefined ? current.red_packet_lucky_role_id : String(b.red_packet_lucky_role_id ?? '')).trim();
+  if (luckyRole && !ID_RE.test(luckyRole)) return jsonError(400, '手气王身份组 ID 格式不正确');
+  const luckyMinutes = b.red_packet_lucky_duration_minutes === undefined ? current.red_packet_lucky_duration_minutes : numOrNull(b.red_packet_lucky_duration_minutes) ?? 0;
+  if (!Number.isInteger(luckyMinutes) || luckyMinutes < 0 || luckyMinutes > 525600) return jsonError(400, '手气王时长须为 0-525600 的整数（分钟）');
 
   await setSeniorityConfig(env.DB, {
     guild_id: gid,
@@ -136,6 +191,17 @@ export async function handleSaveConfig(request: Request, env: Env): Promise<Resp
     activity_blessing: activityBlessing,
     activity_start: actStart,
     activity_end: actEnd,
+    notice_announcement: notice,
+    wardrobe_priv_role_id: privRole,
+    wardrobe_free_role_ids: freeStr,
+    seniority_access: access,
+    red_packet_enabled: rpEnabled,
+    red_packet_daily_limit: rpDaily,
+    red_packet_max_count: rpMaxCount,
+    red_packet_max_amount: rpMaxAmount,
+    red_packet_default_remarks: rpRemarks,
+    red_packet_lucky_role_id: luckyRole,
+    red_packet_lucky_duration_minutes: luckyMinutes,
   });
   if (newTestMode !== current.test_mode) {
     await addAudit(env.DB, {
@@ -160,12 +226,20 @@ export async function handleSaveConfig(request: Request, env: Env): Promise<Resp
       detail: `更新签到奖励：首次=${firstReward}、活动=${activityReward}、活动名=${activityName || '空'}、开始=${actStart ?? '空'}、结束=${actEnd ?? '空'}（操作者 ${g.mod.username}）`,
     });
   }
+  if (notice !== current.notice_announcement) {
+    await addAudit(env.DB, {
+      actor_id: g.mod.discord_id,
+      actor_name: g.mod.username,
+      action: 'SENIORITY_NOTICE_UPDATE',
+      detail: `公示公告已更新（长度 ${notice.length}；操作者 ${g.mod.username}）`,
+    });
+  }
   return json({ ok: true, test_mode: newTestMode });
 }
 
 /** POST /api/seniority/prizes —— 新建或更新（带 id 即更新） */
 export async function handleSavePrize(request: Request, env: Env): Promise<Response> {
-  const g = await requireOwner(request, env);
+  const g = await requireSeniorityPerm(request, env, 'prize');
   if (!g.ok) return g.res;
   const gid = guildId(env);
   let b: Record<string, unknown>;
@@ -201,15 +275,53 @@ export async function handleSavePrize(request: Request, env: Env): Promise<Respo
 
 /** DELETE /api/seniority/prizes/:id */
 export async function handleDeletePrize(request: Request, env: Env, id: number): Promise<Response> {
-  const g = await requireOwner(request, env);
+  const g = await requireSeniorityPerm(request, env, 'prize');
   if (!g.ok) return g.res;
   await env.DB.prepare('DELETE FROM seniority_lottery_prizes WHERE id=? AND guild_id=?').bind(id, guildId(env)).run();
   return json({ ok: true });
 }
 
+/** PUT /api/seniority/prizes/weights —— 高级模式：批量保存权重 */
+export async function handleSavePrizeWeights(request: Request, env: Env): Promise<Response> {
+  const g = await requireSeniorityPerm(request, env, 'prize');
+  if (!g.ok) return g.res;
+  const gid = guildId(env);
+  if (!gid) return jsonError(400, '未配置 GUILD_ID');
+  let b: Record<string, unknown>;
+  try {
+    b = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return jsonError(400, '请求体格式错误');
+  }
+  const list = Array.isArray(b.weights) ? b.weights : null;
+  if (!list || !list.length) return jsonError(400, 'weights 不能为空');
+  if (list.length > 100) return jsonError(400, '一次最多保存 100 个奖品');
+  const stmts: D1PreparedStatement[] = [];
+  const seen = new Set<number>();
+  for (const raw of list) {
+    const item = (raw || {}) as Record<string, unknown>;
+    const id = numOrNull(item.id);
+    const weight = numOrNull(item.weight);
+    if (id === null || id <= 0) return jsonError(400, '奖品 ID 无效');
+    if (seen.has(id)) return jsonError(400, '奖品 ID 重复');
+    seen.add(id);
+    if (weight === null || weight < 0 || weight > 1000000) return jsonError(400, '权重必须为 0-1000000 的整数');
+    stmts.push(env.DB.prepare('UPDATE seniority_lottery_prizes SET weight = ? WHERE id = ? AND guild_id = ?').bind(weight, id, gid));
+  }
+  await env.DB.batch(stmts);
+  await addAudit(env.DB, {
+    actor_id: g.mod.discord_id,
+    actor_name: g.mod.username,
+    action: 'LOTTERY_WEIGHT_BATCH',
+    detail: `批量调整 ${stmts.length} 个抽奖奖品权重`,
+  });
+  const prizes = await listPrizes(env.DB, gid);
+  return json({ ok: true, prizes });
+}
+
 /** POST /api/seniority/items —— 新建或更新商店商品 */
 export async function handleSaveItem(request: Request, env: Env): Promise<Response> {
-  const g = await requireOwner(request, env);
+  const g = await requireSeniorityPerm(request, env, 'shop');
   if (!g.ok) return g.res;
   const gid = guildId(env);
   let b: Record<string, unknown>;
@@ -221,26 +333,39 @@ export async function handleSaveItem(request: Request, env: Env): Promise<Respon
   const id = numOrNull(b.id);
   const name = String(b.name ?? '').trim();
   const price = numOrNull(b.price);
-  const roleId = String(b.role_id ?? '').trim();
+  const itemType = b.item_type === 'INCOME_CARD' ? 'INCOME_CARD' : 'ROLE';
+  let roleId = String(b.role_id ?? '').trim();
   const duration = numOrNull(b.duration_minutes);
   const perUserLimit = numOrNull(b.per_user_limit);
   const stock = numOrNull(b.stock);
+  const dailyIncome = numOrNull(b.daily_income) ?? 0;
+  const settleText = String(b.settle_text ?? '').trim();
+  const cardDays = numOrNull(b.card_days) ?? 0;
+  const restockTo = numOrNull(b.restock_to) ?? 0;
   const announce = b.announce ? 1 : 0;
   const enabled = b.enabled === undefined ? 1 : b.enabled ? 1 : 0;
   if (!name || name.length > 40) return jsonError(400, '商品名称必填且不超过 40 字');
   if (price === null || price < 0) return jsonError(400, '价格必须为非负整数');
-  if (!ID_RE.test(roleId)) return jsonError(400, '奖励身份组 ID 格式不正确');
+  if (itemType === 'ROLE') {
+    if (!ID_RE.test(roleId)) return jsonError(400, '奖励身份组 ID 格式不正确');
+  } else {
+    roleId = ''; // 延迟收益卡不发放身份组（列 NOT NULL，存空串）
+  }
   if (duration !== null && duration <= 0) return jsonError(400, '时长必须为正整数（分钟）或留空表示永久');
   if (perUserLimit !== null && perUserLimit < 0) return jsonError(400, '每人限购必须为非负整数或留空');
   if (stock !== null && stock < 0) return jsonError(400, '库存必须为非负整数或留空');
+  if (!Number.isInteger(dailyIncome) || dailyIncome < 0) return jsonError(400, '每日收益必须为非负整数');
+  if (!Number.isInteger(cardDays) || cardDays < 0) return jsonError(400, '有效期天数必须为非负整数（0=长期）');
+  if (settleText.length > 300) return jsonError(400, '结算文案不超过 300 字');
+  if (!Number.isInteger(restockTo) || restockTo < 0) return jsonError(400, '补货值必须为非负整数（0=未设置）');
 
   if (id) {
-    await env.DB.prepare('UPDATE seniority_shop_items SET name=?, price=?, role_id=?, duration_minutes=?, per_user_limit=?, stock=?, announce=?, enabled=? WHERE id=? AND guild_id=?')
-      .bind(name, price, roleId, duration, perUserLimit, stock, announce, enabled, id, gid)
+    await env.DB.prepare('UPDATE seniority_shop_items SET name=?, price=?, role_id=?, duration_minutes=?, per_user_limit=?, stock=?, announce=?, enabled=?, item_type=?, daily_income=?, settle_text=?, card_days=?, restock_to=? WHERE id=? AND guild_id=?')
+      .bind(name, price, roleId, duration, perUserLimit, stock, announce, enabled, itemType, dailyIncome, settleText, cardDays, restockTo, id, gid)
       .run();
   } else {
-    await env.DB.prepare('INSERT INTO seniority_shop_items (guild_id, name, price, role_id, duration_minutes, per_user_limit, stock, announce, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(gid, name, price, roleId, duration, perUserLimit, stock, announce, enabled)
+    await env.DB.prepare('INSERT INTO seniority_shop_items (guild_id, name, price, role_id, duration_minutes, per_user_limit, stock, announce, enabled, sort_order, item_type, daily_income, settle_text, card_days, restock_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM seniority_shop_items WHERE guild_id = ?), ?, ?, ?, ?, ?)')
+      .bind(gid, name, price, roleId, duration, perUserLimit, stock, announce, enabled, gid, itemType, dailyIncome, settleText, cardDays, restockTo)
       .run();
   }
   return json({ ok: true });
@@ -248,15 +373,65 @@ export async function handleSaveItem(request: Request, env: Env): Promise<Respon
 
 /** DELETE /api/seniority/items/:id */
 export async function handleDeleteItem(request: Request, env: Env, id: number): Promise<Response> {
-  const g = await requireOwner(request, env);
+  const g = await requireSeniorityPerm(request, env, 'shop');
   if (!g.ok) return g.res;
   await env.DB.prepare('DELETE FROM seniority_shop_items WHERE id=? AND guild_id=?').bind(id, guildId(env)).run();
   return json({ ok: true });
 }
 
+/** POST /api/seniority/items/:id/restock —— 把商品库存补到「补货值」 */
+export async function handleRestockItem(request: Request, env: Env, id: number): Promise<Response> {
+  const g = await requireSeniorityPerm(request, env, 'shop');
+  if (!g.ok) return g.res;
+  const gid = guildId(env);
+  if (!gid) return jsonError(400, '未配置 GUILD_ID');
+  const item = await env.DB
+    .prepare('SELECT id, name, restock_to FROM seniority_shop_items WHERE id = ? AND guild_id = ?')
+    .bind(id, gid)
+    .first<{ id: number; name: string; restock_to: number }>();
+  if (!item) return jsonError(404, '商品不存在');
+  if (!item.restock_to || item.restock_to <= 0) return jsonError(400, '该商品未设置补货值，请先编辑商品填写「补货值」');
+  await env.DB.prepare('UPDATE seniority_shop_items SET stock = ? WHERE id = ? AND guild_id = ?').bind(item.restock_to, id, gid).run();
+  await addAudit(env.DB, {
+    actor_id: g.mod.discord_id,
+    actor_name: g.mod.username,
+    action: 'SHOP_ITEM_RESTOCK',
+    detail: `补货商品「${item.name}」（#${id}）至库存 ${item.restock_to}`,
+  });
+  return json({ ok: true, id, name: item.name, stock: item.restock_to });
+}
+
+/** PUT /api/seniority/shop/reorder —— 保存商品拖拽排序（仅 owner，完整有序 ID 集合） */
+export async function handleReorderShop(request: Request, env: Env): Promise<Response> {
+  const g = await requireSeniorityPerm(request, env, 'shop');
+  if (!g.ok) return g.res;
+  const gid = guildId(env);
+  if (!gid) return jsonError(400, '未配置 GUILD_ID');
+  let b: Record<string, unknown>;
+  try {
+    b = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return jsonError(400, '请求体格式错误');
+  }
+  const raw = b.item_ids ?? b.itemIds;
+  if (!Array.isArray(raw) || raw.length === 0) return jsonError(400, 'item_ids 必须为非空数组');
+  const ids = raw.map((x) => Number(x));
+  if (ids.some((n) => !Number.isInteger(n))) return jsonError(400, '商品 ID 必须为整数');
+  const r = await reorderShopItems(env.DB, gid, ids);
+  if (!r.ok) return jsonError(400, r.error || '排序保存失败');
+  await addAudit(env.DB, {
+    actor_id: g.mod.discord_id,
+    actor_name: g.mod.username,
+    action: 'SHOP_ITEM_REORDER',
+    detail: `重排商店商品顺序：${ids.join(',')}（操作者 ${g.mod.username}，服务器 ${gid}）`,
+  });
+  const items = await listShopItems(env.DB, gid);
+  return json({ ok: true, items });
+}
+
 /** GET /api/seniority/accounts?page= */
 export async function handleAccounts(request: Request, env: Env): Promise<Response> {
-  const g = await requireAdmin(request, env);
+  const g = await requireSeniorityRead(request, env);
   if (!g.ok) return g.res;
   const url = new URL(request.url);
   const page = Math.max(1, parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
@@ -267,7 +442,7 @@ export async function handleAccounts(request: Request, env: Env): Promise<Respon
 
 /** GET /api/seniority/ledger?user_id= */
 export async function handleLedger(request: Request, env: Env): Promise<Response> {
-  const g = await requireAdmin(request, env);
+  const g = await requireSeniorityRead(request, env);
   if (!g.ok) return g.res;
   const url = new URL(request.url);
   const userId = (url.searchParams.get('user_id') ?? '').trim();
@@ -280,7 +455,7 @@ export async function handleLedger(request: Request, env: Env): Promise<Response
 
 /** GET /api/seniority/pending?page= */
 export async function handlePending(request: Request, env: Env): Promise<Response> {
-  const g = await requireAdmin(request, env);
+  const g = await requireSeniorityRead(request, env);
   if (!g.ok) return g.res;
   const url = new URL(request.url);
   const page = Math.max(1, parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
@@ -291,7 +466,7 @@ export async function handlePending(request: Request, env: Env): Promise<Respons
 
 /** POST /api/seniority/pending/:id/retry */
 export async function handleRetryPending(request: Request, env: Env, id: number): Promise<Response> {
-  const g = await requireAdmin(request, env);
+  const g = await requireSeniorityPerm(request, env, 'pending');
   if (!g.ok) return g.res;
   const r = await retryPending(env, guildId(env), id);
   return r.ok ? json({ ok: true, message: r.message }) : jsonError(400, r.message);
@@ -299,7 +474,7 @@ export async function handleRetryPending(request: Request, env: Env, id: number)
 
 /** POST /api/seniority/test-grant —— 测试模式：向指定用户发放资历（仅 owner） */
 export async function handleTestGrant(request: Request, env: Env): Promise<Response> {
-  const g = await requireOwner(request, env);
+  const g = await requireSeniorityPerm(request, env, 'test');
   if (!g.ok) return g.res;
   const gid = guildId(env);
   if (!gid) return jsonError(400, '未配置 GUILD_ID');
@@ -334,4 +509,210 @@ export async function handleTestGrant(request: Request, env: Env): Promise<Respo
   } catch (e) {
     return jsonError(400, e instanceof Error ? e.message : String(e));
   }
+}
+
+/** GET /api/seniority/activities —— 活动列表 */
+export async function handleListActivities(request: Request, env: Env): Promise<Response> {
+  const g = await requireSeniorityRead(request, env);
+  if (!g.ok) return g.res;
+  const gid = guildId(env);
+  if (!gid) return jsonError(400, '未配置 GUILD_ID');
+  return json({ items: await listActivities(env.DB, gid) });
+}
+
+/** POST /api/seniority/activities —— 新建或更新活动（带 id 即更新） */
+export async function handleSaveActivity(request: Request, env: Env): Promise<Response> {
+  const g = await requireSeniorityPerm(request, env, 'activity');
+  if (!g.ok) return g.res;
+  const gid = guildId(env);
+  if (!gid) return jsonError(400, '未配置 GUILD_ID');
+  let b: Record<string, unknown>;
+  try {
+    b = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return jsonError(400, '请求体格式错误');
+  }
+  const id = numOrNull(b.id);
+  const title = String(b.title ?? '').trim();
+  const targetRole = String(b.target_role_id ?? '').trim();
+  const rewardRole = String(b.reward_role_id ?? '').trim();
+  const rewardMinutes = numOrNull(b.reward_duration_minutes);
+  const startAt = numOrNull(b.start_at);
+  const endAt = numOrNull(b.end_at);
+  if (title.length > 40) return jsonError(400, '活动标题不超过 40 字');
+  if (!ID_RE.test(targetRole)) return jsonError(400, '目标身份组 ID 格式不正确');
+  if (!ID_RE.test(rewardRole)) return jsonError(400, '奖励身份组 ID 格式不正确');
+  if (rewardMinutes !== null && rewardMinutes <= 0) return jsonError(400, '奖励时长必须为正整数（分钟）或留空表示永久');
+  if (startAt == null || endAt == null || startAt <= 0 || endAt <= 0) return jsonError(400, '活动开始/结束时间无效');
+  if (startAt >= endAt) return jsonError(400, '结束时间必须晚于开始时间');
+
+  if (id) {
+    await env.DB.prepare('UPDATE seniority_activities SET title=?, target_role_id=?, reward_role_id=?, reward_duration_minutes=?, start_at=?, end_at=? WHERE id=? AND guild_id=?')
+      .bind(title, targetRole, rewardRole, rewardMinutes, startAt, endAt, id, gid)
+      .run();
+  } else {
+    await env.DB.prepare("INSERT INTO seniority_activities (guild_id, mode, title, target_role_id, reward_role_id, reward_duration_minutes, start_at, end_at) VALUES (?, 'BLACKEST', ?, ?, ?, ?, ?, ?)")
+      .bind(gid, title, targetRole, rewardRole, rewardMinutes, startAt, endAt)
+      .run();
+  }
+  return json({ ok: true });
+}
+
+/** DELETE /api/seniority/activities/:id */
+export async function handleDeleteActivity(request: Request, env: Env, id: number): Promise<Response> {
+  const g = await requireSeniorityPerm(request, env, 'activity');
+  if (!g.ok) return g.res;
+  const gid = guildId(env);
+  await env.DB.prepare('DELETE FROM seniority_activity_entries WHERE activity_id = ?').bind(id).run();
+  await env.DB.prepare('DELETE FROM seniority_activities WHERE id=? AND guild_id=?').bind(id, gid).run();
+  return json({ ok: true });
+}
+
+/** POST /api/seniority/activities/:id/settle —— 手动结算 */
+export async function handleSettleActivityApi(request: Request, env: Env, id: number): Promise<Response> {
+  const g = await requireSeniorityPerm(request, env, 'activity');
+  if (!g.ok) return g.res;
+  const gid = guildId(env);
+  if (!gid) return jsonError(400, '未配置 GUILD_ID');
+  const r = await settleActivity(env, gid, id);
+  return r.ok ? json({ ok: true, message: r.message }) : jsonError(400, r.message);
+}
+
+/** GET /api/seniority/tasks */
+export async function handleListTasks(request: Request, env: Env): Promise<Response> {
+  const g = await requireSeniorityRead(request, env);
+  if (!g.ok) return g.res;
+  const gid = guildId(env);
+  if (!gid) return jsonError(400, '未配置 GUILD_ID');
+  return json({ items: await listTasks(env.DB, gid) });
+}
+
+/** POST /api/seniority/tasks —— 新建或更新（带 id 即更新） */
+export async function handleSaveTask(request: Request, env: Env): Promise<Response> {
+  const g = await requireSeniorityPerm(request, env, 'task');
+  if (!g.ok) return g.res;
+  const gid = guildId(env);
+  if (!gid) return jsonError(400, '未配置 GUILD_ID');
+  let b: Record<string, unknown>;
+  try {
+    b = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return jsonError(400, '请求体格式错误');
+  }
+  const id = numOrNull(b.id);
+  const title = String(b.title ?? '').trim();
+  const topN = numOrNull(b.top_n);
+  const reward = numOrNull(b.reward);
+  const enabled = b.enabled === undefined ? 1 : b.enabled ? 1 : 0;
+  if (title.length > 40) return jsonError(400, '任务名称不超过 40 字');
+  if (topN === null || !Number.isInteger(topN) || topN < 1 || topN > 20) return jsonError(400, '前 N 名须为 1-20 的整数');
+  if (reward === null || !Number.isInteger(reward) || reward < 1 || reward > 100000) return jsonError(400, '奖励资历须为 1-100000 的整数');
+  await saveTask(env.DB, gid, { id, title, top_n: topN, reward, enabled });
+  return json({ ok: true });
+}
+
+/** DELETE /api/seniority/tasks/:id */
+export async function handleDeleteTask(request: Request, env: Env, id: number): Promise<Response> {
+  const g = await requireSeniorityPerm(request, env, 'task');
+  if (!g.ok) return g.res;
+  const gid = guildId(env);
+  if (!gid) return jsonError(400, '未配置 GUILD_ID');
+  await deleteTask(env.DB, gid, id);
+  return json({ ok: true });
+}
+
+/** GET /api/seniority/heat-pushes?status=PENDING */
+export async function handleListHeatPushes(request: Request, env: Env, status: string): Promise<Response> {
+  const g = await requireSeniorityRead(request, env);
+  if (!g.ok) return g.res;
+  const gid = guildId(env);
+  if (!gid) return jsonError(400, '未配置 GUILD_ID');
+  const allow = ['PENDING', 'CONFIRMED', 'REJECTED', 'AUTO'];
+  const st = allow.includes(status) ? status : 'PENDING';
+  return json({ items: await listHeatPushes(env.DB, gid, st) });
+}
+
+/** POST /api/seniority/heat-pushes/:id/confirm */
+export async function handleConfirmHeatPush(request: Request, env: Env, id: number): Promise<Response> {
+  const g = await requireSeniorityPerm(request, env, 'push');
+  if (!g.ok) return g.res;
+  const gid = guildId(env);
+  if (!gid) return jsonError(400, '未配置 GUILD_ID');
+  const actor = g.mod.discord_id || g.mod.username || '';
+  const r = await confirmHeatPush(env.DB, gid, id, actor);
+  return r.ok ? json({ ok: true, message: r.message, awarded: r.awarded ?? 0 }) : jsonError(400, r.message);
+}
+
+/** GET /api/seniority/access —— 当前登录者在资历板块的权限 */
+export async function handleSeniorityAccess(request: Request, env: Env): Promise<Response> {
+  const s = await getSession(request, env);
+  if (!s.ok) return jsonError(s.reason === 'unauthorized' ? 403 : 401, s.reason === 'unauthorized' ? '无管理权限' : '未登录');
+  const gid = guildId(env);
+  const isOwner = s.moderator.role === 'owner';
+  const perms = isOwner ? ([...SENIORITY_PERMS] as string[]) : gid ? await getModeratorPerms(env.DB, gid, s.moderator.discord_id) : [];
+  return json({
+    ok: true,
+    role: s.moderator.role,
+    perms,
+    can_view: isOwner || perms.includes('view'),
+    can_edit: isOwner,
+    can_test: isOwner || perms.includes('test'),
+    can_shop: isOwner || perms.includes('shop'),
+  });
+}
+
+/** GET /api/seniority/perms —— 所有者查看各管理员的资历权限 */
+export async function handleListSeniorityPerms(request: Request, env: Env): Promise<Response> {
+  const g = await requireOwner(request, env);
+  if (!g.ok) return g.res;
+  const gid = guildId(env);
+  if (!gid) return jsonError(400, '未配置 GUILD_ID');
+  const [rows, mods] = await Promise.all([
+    listModeratorPerms(env.DB, gid),
+    env.DB.prepare('SELECT discord_id, username, role FROM moderators ORDER BY role DESC, username').all<{ discord_id: string; username: string; role: string }>(),
+  ]);
+  const map = new Map(rows.map((r) => [r.discord_id, r.perms.split(',').filter(Boolean)]));
+  const items = (mods.results ?? [])
+    .filter((m) => m.role !== 'owner')
+    .map((m) => ({ discord_id: m.discord_id, username: m.username, role: m.role, perms: map.get(m.discord_id) ?? [] }));
+  return json({ items, perms_available: [...SENIORITY_PERMS] });
+}
+
+/** POST /api/seniority/perms —— 所有者保存某个管理员的资历权限 */
+export async function handleSaveSeniorityPerms(request: Request, env: Env): Promise<Response> {
+  const g = await requireOwner(request, env);
+  if (!g.ok) return g.res;
+  const gid = guildId(env);
+  if (!gid) return jsonError(400, '未配置 GUILD_ID');
+  let b: Record<string, unknown>;
+  try {
+    b = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return jsonError(400, '请求体格式错误');
+  }
+  const discordId = String(b.discord_id ?? '').trim();
+  if (!ID_RE.test(discordId)) return jsonError(400, '管理员 ID 格式不正确');
+  const target = await env.DB.prepare('SELECT role FROM moderators WHERE discord_id = ?').bind(discordId).first<{ role: string }>();
+  if (!target) return jsonError(400, '该管理员不存在');
+  if (target.role === 'owner') return jsonError(400, '所有者不需要单独授权');
+  const perms = normalizePerms(b.perms);
+  await setModeratorPerms(env.DB, gid, discordId, perms);
+  await addAudit(env.DB, {
+    actor_id: g.mod.discord_id,
+    actor_name: g.mod.username,
+    action: 'SENIORITY_PERMS_UPDATE',
+    detail: `设置管理员 ${discordId} 的资历权限：${perms.length ? perms.join(',') : '无'}`,
+  });
+  return json({ ok: true, perms });
+}
+
+/** POST /api/seniority/heat-pushes/:id/reject */
+export async function handleRejectHeatPush(request: Request, env: Env, id: number): Promise<Response> {
+  const g = await requireSeniorityPerm(request, env, 'push');
+  if (!g.ok) return g.res;
+  const gid = guildId(env);
+  if (!gid) return jsonError(400, '未配置 GUILD_ID');
+  const actor = g.mod.discord_id || g.mod.username || '';
+  const r = await rejectHeatPush(env.DB, gid, id, actor);
+  return r.ok ? json({ ok: true, message: r.message }) : jsonError(400, r.message);
 }

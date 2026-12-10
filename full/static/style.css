@@ -43,6 +43,12 @@ body {
   box-shadow: 0 2px 10px var(--shadow);
 }
 .brand { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 700; color: var(--text); }
+.brand-link {
+  font-size: 14px; font-weight: 600; color: var(--accent);
+  text-decoration: none; padding: 3px 8px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--bg-card);
+}
+.brand-link:hover { background: var(--bg-hover); }
 .brand-icon { font-size: 20px; }
 .header-right { display: flex; align-items: center; gap: 12px; }
 .user-chip { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text-dim); }
@@ -289,3 +295,40 @@ td .avatar img { width: 100%; height: 100%; border-radius: 50%; }
   cursor: pointer; transition: background .12s, color .12s;
 }
 .role-mention:hover { background: var(--border); color: var(--text); }
+
+/* ---------- 商店商品拖拽把手 ---------- */
+.shop-drag-handle {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-input); cursor: grab;
+}
+.shop-drag-handle:hover { background: var(--bg-hover); }
+.shop-drag-handle:focus-visible { outline: 2px solid var(--accent); }
+.shop-drag-handle::before {
+  content: ''; width: 12px; height: 2px; background: var(--text-dim);
+  box-shadow: 0 -4px 0 var(--text-dim), 0 4px 0 var(--text-dim);
+}
+.shop-drag-handle:active { cursor: grabbing; }
+td.drag-cell { width: 36px; text-align: center; }
+tr.shop-item-row.dragging { opacity: .45; }
+
+/* ---------- 抽奖奖品高级模式（饼图 + 权重） ---------- */
+.pz-adv {
+  display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap;
+  padding: 14px; margin: 10px 0 14px;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.pz-adv-chart { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; }
+.pz-adv-side { flex: 1 1 320px; min-width: 280px; }
+.pz-pie { display: block; max-width: 100%; height: auto; }
+.pz-chip {
+  display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+  margin-right: 8px; vertical-align: -1px; border: 1px solid var(--border);
+}
+
+/* ---------- 股票走势 ---------- */
+.stock-chart-box {
+  padding: 0; margin: 10px 0 8px; overflow: hidden;
+  background: #0f0f0f; border: 1px solid var(--border); border-radius: var(--radius);
+}
+.stock-svg { display: block; width: 100%; height: auto; }

@@ -360,6 +360,7 @@ async function openPublicHistory(userId) {
 function renderAdmin() {
   const el = appEl();
   const isOwner = state.me.moderator.role === 'owner';
+  const canSeniority = state.seniorityAccess ? !!state.seniorityAccess.can_view : isOwner;
   el.innerHTML = `
     <div class="admin-layout">
       <aside class="admin-sidebar">
@@ -368,7 +369,8 @@ function renderAdmin() {
         <div class="admin-nav-item ${state.tab === 'mods' ? 'active' : ''}" onclick="switchTab('mods')">管理员</div>
         <div class="admin-nav-item ${state.tab === 'audit' ? 'active' : ''}" onclick="switchTab('audit')">操作日志</div>
         ${isOwner ? `<div class="admin-nav-item ${state.tab === 'settings' ? 'active' : ''}" onclick="switchTab('settings')">设置</div>` : ''}
-        ${isOwner ? `<div class="admin-nav-item ${state.tab === 'seniority' ? 'active' : ''}" onclick="switchTab('seniority')">资历</div>` : ''}
+        ${canSeniority ? `<div class="admin-nav-item ${state.tab === 'seniority' ? 'active' : ''}" onclick="switchTab('seniority')">资历</div>` : ''}
+        ${isOwner ? `<div class="admin-nav-item ${state.tab === 'stock' ? 'active' : ''}" onclick="switchTab('stock')">股票</div>` : ''}
       </aside>
       <div class="admin-content" id="admin-content"></div>
     </div>`;
@@ -379,7 +381,7 @@ function switchTab(tab, skipRender = false) {
   state.profile = null;
   const navs = document.querySelectorAll('.admin-nav-item');
   navs.forEach((n) => n.classList.remove('active'));
-  navs.forEach((n) => { if (n.textContent.includes({ users: '用户查询', records: '处罚记录', mods: '管理员', audit: '操作日志', settings: '设置', seniority: '资历' }[tab])) n.classList.add('active'); });
+  navs.forEach((n) => { if (n.textContent.includes({ users: '用户查询', records: '处罚记录', mods: '管理员', audit: '操作日志', settings: '设置', seniority: '资历', stock: '股票' }[tab])) n.classList.add('active'); });
   const content = $('#admin-content');
   if (!content) return;
   if (tab === 'users') renderUsersTab(content);
@@ -388,6 +390,296 @@ function switchTab(tab, skipRender = false) {
   else if (tab === 'audit') renderAuditTab(content);
   else if (tab === 'settings') renderSettingsTab(content);
   else if (tab === 'seniority') renderSeniorityTab(content);
+  else if (tab === 'stock') renderStockTab(content);
+}
+
+// ============ Tab: 股票（仅所有者） ============
+const STOCK_UP = '#e5534b';
+const STOCK_DOWN = '#3fb950';
+const STOCK_FLAT = '#9a9a9a';
+const STOCK_BG = '#0f0f0f';
+const STOCK_GRID = '#2b2b2b';
+const STOCK_AXIS = '#5a5a5a';
+const STOCK_TEXT = '#c9c9c9';
+const STOCK_TEXT_DIM = '#8f8f8f';
+function stockFmt(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '-';
+  return String(Math.round(n * 10000) / 10000);
+}
+function stockTimeLabel(s) {
+  if (!s) return '基准';
+  const d = new Date(String(s).replace(' ', 'T') + 'Z');
+  if (isNaN(d.getTime())) return String(s);
+  try {
+    const parts = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(d);
+    const get = (t) => (parts.find((p) => p.type === t) || {}).value || '';
+    return `${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`;
+  } catch (e) {
+    return String(s);
+  }
+}
+function stockNiceTicks(min, max, count) {
+  const span = max - min;
+  if (!(span > 0)) return [min];
+  const rawStep = span / (count || 5);
+  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const norm = rawStep / mag;
+  const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
+  const out = [];
+  for (let v = Math.ceil(min / step) * step; v <= max + 1e-9; v += step) out.push(Math.round(v * 10000) / 10000);
+  return out;
+}
+function stockChartSvg() {
+  const st = state.stock || { base: 10, points: [] };
+  const pts = st.points && st.points.length ? st.points : [{ seq: 0, value: st.base, delta: 0, created_at: null }];
+  const base = Number(st.base);
+  const W = 900;
+  const H = 320;
+  const padL = 64;
+  const padR = 24;
+  const padT = 26;
+  const padB = 46;
+  const values = pts.map((p) => Number(p.value));
+  let min = Math.min(base, ...values);
+  let max = Math.max(base, ...values);
+  if (max - min < 1e-6) { min -= 1; max += 1; }
+  const span = max - min;
+  min -= span * 0.1;
+  max += span * 0.1;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const yOf = (v) => padT + plotH - ((v - min) / (max - min)) * plotH;
+  const xOf = (i) => (pts.length === 1 ? padL + plotW / 2 : padL + (i / (pts.length - 1)) * plotW);
+  const parts = [];
+  parts.push(`<rect x="0" y="0" width="${W}" height="${H}" fill="${STOCK_BG}"></rect>`);
+  // 横向网格 + 左侧价值刻度
+  for (const t of stockNiceTicks(min, max, 5)) {
+    const y = yOf(t);
+    parts.push(`<line x1="${padL}" y1="${y.toFixed(2)}" x2="${W - padR}" y2="${y.toFixed(2)}" stroke="${STOCK_GRID}" stroke-width="1"></line>`);
+    parts.push(`<text x="${padL - 8}" y="${(y + 4).toFixed(2)}" text-anchor="end" font-size="11" fill="${STOCK_TEXT_DIM}">${stockFmt(t)}</text>`);
+  }
+  // 地平线
+  const baseY = yOf(base);
+  parts.push(`<line x1="${padL}" y1="${baseY.toFixed(2)}" x2="${W - padR}" y2="${baseY.toFixed(2)}" stroke="#b3a96b" stroke-width="1" stroke-dasharray="6 4"></line>`);
+  parts.push(`<text x="${W - padR - 4}" y="${(baseY - 6).toFixed(2)}" text-anchor="end" font-size="11" fill="#b3a96b">地平线 ${stockFmt(base)}</text>`);
+  // 坐标轴
+  parts.push(`<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="${STOCK_AXIS}" stroke-width="1.5"></line>`);
+  parts.push(`<line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="${STOCK_AXIS}" stroke-width="1.5"></line>`);
+  parts.push(`<text x="${padL - 8}" y="${padT - 10}" text-anchor="end" font-size="11" fill="${STOCK_TEXT}">点数</text>`);
+  parts.push(`<text x="${W - padR}" y="${H - 8}" text-anchor="end" font-size="11" fill="${STOCK_TEXT}">时间</text>`);
+  // 走势线段：上涨红、下跌绿
+  for (let i = 1; i < pts.length; i++) {
+    const prev = pts[i - 1];
+    const cur = pts[i];
+    const diff = Number(cur.value) - Number(prev.value);
+    const color = diff > 0 ? STOCK_UP : diff < 0 ? STOCK_DOWN : STOCK_FLAT;
+    parts.push(`<line x1="${xOf(i - 1).toFixed(2)}" y1="${yOf(Number(prev.value)).toFixed(2)}" x2="${xOf(i).toFixed(2)}" y2="${yOf(Number(cur.value)).toFixed(2)}" stroke="${color}" stroke-width="2.5" stroke-linecap="round"><title>${stockFmt(prev.value)} → ${stockFmt(cur.value)}</title></line>`);
+  }
+  // 点
+  pts.forEach((p, i) => {
+    const v = Number(p.value);
+    const diff = i === 0 ? 0 : v - Number(pts[i - 1].value);
+    const color = i === 0 ? STOCK_FLAT : diff > 0 ? STOCK_UP : diff < 0 ? STOCK_DOWN : STOCK_FLAT;
+    parts.push(`<circle cx="${xOf(i).toFixed(2)}" cy="${yOf(v).toFixed(2)}" r="3.5" fill="${color}" stroke="${STOCK_BG}" stroke-width="1"><title>${stockTimeLabel(p.created_at)}：${stockFmt(v)}</title></circle>`);
+  });
+  // 下方时间刻度（点多时自动抽稀，始终保留最后一个点）
+  const maxLabels = Math.max(2, Math.floor(plotW / 96));
+  const step = Math.max(1, Math.ceil(pts.length / maxLabels));
+  pts.forEach((p, i) => {
+    if (i % step !== 0 && i !== pts.length - 1) return;
+    const x = xOf(i);
+    parts.push(`<line x1="${x.toFixed(2)}" y1="${H - padB}" x2="${x.toFixed(2)}" y2="${H - padB + 5}" stroke="${STOCK_AXIS}" stroke-width="1"></line>`);
+    parts.push(`<text x="${x.toFixed(2)}" y="${H - padB + 20}" text-anchor="middle" font-size="11" fill="${STOCK_TEXT_DIM}">${esc(stockTimeLabel(p.created_at))}</text>`);
+  });
+  // 最新点数值
+  const lastIdx = pts.length - 1;
+  parts.push(`<text x="${xOf(lastIdx).toFixed(2)}" y="${(yOf(Number(pts[lastIdx].value)) - 10).toFixed(2)}" text-anchor="middle" font-size="12" font-weight="600" fill="${STOCK_TEXT}">${stockFmt(pts[lastIdx].value)}</text>`);
+  return `<svg class="stock-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="股票走势图">${parts.join('')}</svg>`;
+}
+function stockTabHtml() {
+  const st = state.stock || { base: 10, points: [] };
+  const last = st.points && st.points.length ? st.points[st.points.length - 1] : { value: st.base, seq: 0 };
+  return `
+    <div class="tab-head"><h2 class="tab-title">股票</h2></div>
+    <div class="tab-head" style="margin-top:6px"><h3 style="font-size:15px">走势图</h3></div>
+    <div class="stock-chart-box" id="stock-chart">${stockChartSvg()}</div>
+    <div class="form-hint">地平线（基准）= ${stockFmt(st.base)} 资历 · 红色线段为上涨，绿色线段为下跌 · 当前价值 ${stockFmt(last.value)}（第 ${last.seq} 个点）</div>
+    <div class="tab-head" style="margin-top:22px"><h3 style="font-size:15px">控制面板</h3></div>
+    <div class="filters" style="align-items:center">
+      <label style="font-size:12px;color:var(--text-dim)">下一次走势（-/+数字）<br><input id="stock-delta" placeholder="+1.5 或 -0.8" style="width:170px" oninput="updateStockPreview()"></label>
+      <button class="btn" onclick="advanceStock()">推进</button>
+      <button class="btn btn-ghost" onclick="rollbackStock()">回滚一次</button>
+      <label style="font-size:12px;color:var(--text-dim)">手续费比例（%，1-100）<br><input id="stock-fee" type="number" min="1" max="100" step="1" value="${stockFmt(st.fee_percent ?? 5)}" style="width:130px"></label>
+      <button class="btn btn-ghost" onclick="saveStockFee()">保存手续费</button>
+    </div>
+    <div class="form-hint" id="stock-preview">在上一个点的基础上累加后同步到服务器；价值单位为资历，可有小数。</div>
+    <div class="form-hint">手续费比例单位为百分比，默认 5，下限 1、上限 100；改动后点「保存手续费」生效，供后续买入卖出使用。</div>
+
+    <div class="tab-head" style="margin-top:18px"><h3 style="font-size:15px">做空配置</h3></div>
+    <div class="filters" style="align-items:center">
+      <label style="font-size:12px;color:var(--text-dim)">保证金比例（%，10-100）<br><input id="short-margin" type="number" min="10" max="100" step="1" value="${stockFmt((st.short && st.short.margin_percent) ?? 100)}" style="width:150px"></label>
+      <label style="font-size:12px;color:var(--text-dim)">平仓数量 &lt; 3 费率（%）<br><input id="short-fee-lt3" type="number" min="0" max="100" step="1" value="${stockFmt((st.short && st.short.fee_lt3) ?? 10)}" style="width:140px"></label>
+      <label style="font-size:12px;color:var(--text-dim)">平仓 3-10 费率（%）<br><input id="short-fee-3-10" type="number" min="0" max="100" step="1" value="${stockFmt((st.short && st.short.fee_3_10) ?? 7)}" style="width:140px"></label>
+      <label style="font-size:12px;color:var(--text-dim)">平仓 &gt; 10 费率（%）<br><input id="short-fee-gt10" type="number" min="0" max="100" step="1" value="${stockFmt((st.short && st.short.fee_gt10) ?? 5)}" style="width:140px"></label>
+      <button class="btn btn-ghost" onclick="saveStockShortConfig()">保存做空配置</button>
+    </div>
+    <div class="form-hint">做空为保证金模式：开空冻结 = 向上取整(数量×现价×保证金比例)；开空按买卖手续费收取，平仓不收；部分平仓按本次平仓数量取下表费率（按成交额、向下取整），全部平仓免手续费；价格上升使浮亏≥保证金时自动强平、退还 0。</div>
+    <div class="tab-head" style="margin-top:22px"><h3 style="font-size:15px">新闻</h3></div>
+    <div class="form-group" style="max-width:680px">
+      <textarea id="stock-news" style="min-height:80px" maxlength="200" placeholder="可留空。填写后，点「推进」会作为本次涨跌的附带新闻，点「保存手续费」会作为本次手续费调整的附带新闻"></textarea>
+      <div class="form-hint">最多 200 字；新闻会与本次涨跌或手续费调整一起记录，供后续 bot 端适配。</div>
+    </div>
+    <div class="table-wrap" style="margin-top:10px"><table>
+      <thead><tr><th style="width:150px">时间</th><th style="width:90px">类型</th><th style="width:150px">变化</th><th>新闻</th></tr></thead>
+      <tbody>${stockNewsRows()}</tbody>
+    </table></div>
+
+    <div class="tab-head" style="margin-top:22px"><h3 style="font-size:15px">观望设置</h3></div>
+    <div class="filters" style="align-items:center">
+      <label style="font-size:12px;color:var(--text-dim)">结算等待波动次数 x<br><input id="bet-moves" type="number" min="1" max="100" step="1" value="${stockFmt((st.bet && st.bet.settle_moves) ?? 3)}" style="width:150px"></label>
+      <label style="font-size:12px;color:var(--text-dim)">赔率倍数（赢赔几倍注金）<br><input id="bet-mult" type="number" min="1" max="100" step="1" value="${stockFmt((st.bet && st.bet.payout_multiplier) ?? 2)}" style="width:150px"></label>
+      <label style="font-size:12px;color:var(--text-dim)">下注金额下限<br><input id="bet-min" type="number" min="0" step="1" value="${stockFmt((st.bet && st.bet.bet_min) ?? 10)}" style="width:130px"></label>
+      <label style="font-size:12px;color:var(--text-dim)">下注金额上限<br><input id="bet-max" type="number" min="0" step="1" value="${stockFmt((st.bet && st.bet.bet_max) ?? 1000)}" style="width:130px"></label>
+      <button class="btn btn-ghost" onclick="saveStockBetConfig()">保存观望设置</button>
+    </div>
+    <div class="form-hint">观望下注：玩家对某个做空者下注；经过 x 次价格波动后，若做空者整体浮亏则下注者得「赔率倍数 × 注金」，浮盈则失去注金；做空者爆仓则其下注者按下注人数瓜分保证金；做空者自行全部平仓则按即时盈亏结算。每人最多同时对 2 个做空者下注，每个做空者限 1 注。</div>`;
+}
+function stockNewsRows() {
+  const list = (state.stock && state.stock.news) || [];
+  if (!list.length) return '<tr><td colspan="4" class="empty">暂无新闻</td></tr>';
+  return list.map((n) => {
+    const kind = n.kind === 'FEE' ? '手续费' : '走势';
+    let change = '-';
+    if (n.kind === 'FEE') change = `${n.fee_before ?? '-'}% → ${n.fee_after ?? '-'}%`;
+    else if (n.delta != null) change = (Number(n.delta) >= 0 ? '+' : '') + stockFmt(n.delta);
+    return `<tr>
+      <td class="mono">${esc(stockTimeLabel(n.created_at))}</td>
+      <td>${kind}</td>
+      <td class="mono">${esc(change)}</td>
+      <td>${esc(n.content || '')}</td>
+    </tr>`;
+  }).join('');
+}
+function updateStockPreview() {
+  const el = $('#stock-delta');
+  const box = $('#stock-preview');
+  if (!el || !box) return;
+  const raw = el.value.trim();
+  const st = state.stock || { base: 10, points: [] };
+  const last = st.points && st.points.length ? Number(st.points[st.points.length - 1].value) : Number(st.base);
+  if (!raw) { box.textContent = '在上一个点的基础上累加后同步到服务器；价值单位为资历，可有小数。'; return; }
+  if (!/^[+-]?\d+(\.\d+)?$/.test(raw)) { box.textContent = '格式不正确，请输入形如 +2 或 -0.5 的数值。'; return; }
+  const delta = parseFloat(raw);
+  const next = Math.round((last + delta) * 10000) / 10000;
+  const dir = delta > 0 ? '上涨' : delta < 0 ? '下跌' : '持平';
+  box.textContent = `当前 ${stockFmt(last)} → 推进后 ${stockFmt(next)}（${dir}）` + (next < 0 ? '；推进后价值不能小于 0' : '');
+}
+async function renderStockTab(content) {
+  if (!state.me || state.me.moderator.role !== 'owner') { content.innerHTML = '<div class="empty">仅所有者可使用股票系统</div>'; return; }
+  content.innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    const d = await api('/api/stock');
+    state.stock = { base: d.base ?? 10, points: d.points || [], fee_percent: d.fee_percent ?? 5, short: d.short || null, bet: d.bet || null, news: d.news || [] };
+    content.innerHTML = stockTabHtml();
+  } catch (e) {
+    content.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
+  }
+}
+async function advanceStock() {
+  const el = $('#stock-delta');
+  if (!el) return;
+  const raw = el.value.trim();
+  if (!/^[+-]?\d+(\.\d+)?$/.test(raw)) { toast('请输入形如 +1.5 或 -0.8 的数字', 'err'); return; }
+  const delta = parseFloat(raw);
+  const newsEl = $('#stock-news');
+  const news = newsEl ? newsEl.value.trim() : '';
+  if (news.length > 200) { toast('新闻不超过 200 字', 'err'); return; }
+  try {
+    const d = await api('/api/stock/advance', { method: 'POST', body: JSON.stringify({ delta, news }) });
+    state.stock = { base: d.base ?? 10, points: d.points || [], fee_percent: (state.stock && state.stock.fee_percent) ?? 5, short: (state.stock && state.stock.short) || null, bet: (state.stock && state.stock.bet) || null, news: d.news || [] };
+    const content = $('#admin-content');
+    if (content) content.innerHTML = stockTabHtml();
+    toast(news ? '已推进并记录新闻' : '已推进', 'ok');
+  } catch (e) {
+    toast('推进失败：' + e.message, 'err');
+  }
+}
+async function rollbackStock() {
+  const st = state.stock || { base: 10, points: [] };
+  if (!st.points || st.points.length <= 1) { toast('没有可回滚的推进记录', 'err'); return; }
+  if (!confirm('确认回滚最近一次推进？将删除最新的一个走势点。')) return;
+  try {
+    const d = await api('/api/stock/rollback', { method: 'POST', body: JSON.stringify({}) });
+    state.stock = { base: d.base ?? 10, points: d.points || [], fee_percent: (state.stock && state.stock.fee_percent) ?? 5, short: (state.stock && state.stock.short) || null, bet: (state.stock && state.stock.bet) || null, news: d.news || [] };
+    const content = $('#admin-content');
+    if (content) content.innerHTML = stockTabHtml();
+    toast('已回滚一次', 'ok');
+  } catch (e) {
+    toast('回滚失败：' + e.message, 'err');
+  }
+}
+async function saveStockBetConfig() {
+  const g = (id) => { const el = $(id); return el ? parseInt(el.value, 10) : NaN; };
+  const moves = g('#bet-moves');
+  const mult = g('#bet-mult');
+  const bmin = g('#bet-min');
+  const bmax = g('#bet-max');
+  if (!(moves >= 1 && moves <= 100)) { toast('结算等待波动次数须为 1-100 的整数', 'err'); return; }
+  if (!(mult >= 1 && mult <= 100)) { toast('赔率倍数须为 1-100 的整数', 'err'); return; }
+  if (!(bmin >= 0)) { toast('下注金额下限须为非负整数', 'err'); return; }
+  if (!(bmax >= bmin)) { toast('下注金额上限须 ≥ 下限', 'err'); return; }
+  try {
+    const d = await api('/api/stock/bet-config', { method: 'POST', body: JSON.stringify({ settle_moves: moves, payout_multiplier: mult, bet_min: bmin, bet_max: bmax }) });
+    const st = state.stock || { base: 10, points: [] };
+    state.stock = { base: st.base, points: st.points, fee_percent: st.fee_percent, short: st.short, bet: d.bet || st.bet, news: st.news || [] };
+    const content = $('#admin-content');
+    if (content) content.innerHTML = stockTabHtml();
+    toast('观望设置已保存', 'ok');
+  } catch (e) {
+    toast('保存失败：' + e.message, 'err');
+  }
+}
+async function saveStockShortConfig() {
+  const g = (id) => { const el = $(id); return el ? parseInt(el.value, 10) : NaN; };
+  const margin = g('#short-margin');
+  const lt3 = g('#short-fee-lt3');
+  const f310 = g('#short-fee-3-10');
+  const gt10 = g('#short-fee-gt10');
+  if (!(margin >= 10 && margin <= 100)) { toast('保证金比例须为 10-100 的整数', 'err'); return; }
+  for (const [v, name] of [[lt3, '<3档'], [f310, '3-10档'], [gt10, '>10档']]) {
+    if (!(v >= 0 && v <= 100)) { toast(`平仓${name}费率须为 0-100 的整数`, 'err'); return; }
+  }
+  try {
+    const d = await api('/api/stock/short-config', { method: 'POST', body: JSON.stringify({ margin_percent: margin, fee_lt3: lt3, fee_3_10: f310, fee_gt10: gt10 }) });
+    const st = state.stock || { base: 10, points: [] };
+    state.stock = { base: st.base, points: st.points, fee_percent: st.fee_percent, short: d.short || st.short, news: st.news || [] };
+    const content = $('#admin-content');
+    if (content) content.innerHTML = stockTabHtml();
+    toast('做空配置已保存', 'ok');
+  } catch (e) {
+    toast('保存失败：' + e.message, 'err');
+  }
+}
+async function saveStockFee() {  const el = $('#stock-fee');
+  if (!el) return;
+  const raw = el.value.trim();
+  if (!/^\d+$/.test(raw)) { toast('手续费比例须为 1-100 的整数', 'err'); return; }
+  const fee = parseInt(raw, 10);
+  if (fee < 1 || fee > 100) { toast('手续费比例须为 1-100 的整数', 'err'); return; }
+  const newsEl = $('#stock-news');
+  const news = newsEl ? newsEl.value.trim() : '';
+  if (news.length > 200) { toast('新闻不超过 200 字', 'err'); return; }
+  try {
+    const d = await api('/api/stock/fee', { method: 'POST', body: JSON.stringify({ fee_percent: fee, news }) });
+    const st = state.stock || { base: 10, points: [] };
+    state.stock = { base: st.base, points: st.points, fee_percent: d.fee_percent ?? fee, short: st.short || null, bet: st.bet || null, news: d.news || [] };
+    const content = $('#admin-content');
+    if (content) content.innerHTML = stockTabHtml();
+    toast(d.changed ? `手续费已调整为 ${fee}%` : `手续费未变化（${fee}%）`, 'ok');
+  } catch (e) {
+    toast('保存失败：' + e.message, 'err');
+  }
 }
 
 // ============ Tab: 用户查询 ============
@@ -923,13 +1215,165 @@ async function saveSettings() {
 }
 
 // ============ Tab: 资历（owner）============
+// ---------- 抽奖奖品：高级模式（饼图 + 百分比 + 即时改权重） ----------
+// 暖色系配色，循环使用；不使用蓝紫
+const PIE_COLORS = ['#7d7838', '#a8622f', '#6d7a38', '#a89340', '#9c862f', '#b3a96b', '#8a5a3c', '#c27a4a', '#5f6b3a', '#d0b45a', '#7a4f2e', '#b98b4e'];
+
+function prizeAdvancedList() {
+  return (state.seniorityPrizes || []).filter((p) => !!p.enabled);
+}
+
+function prizeAdvancedWeights() {
+  if (!state.prizeAdvWeights) state.prizeAdvWeights = {};
+  for (const p of prizeAdvancedList()) {
+    if (state.prizeAdvWeights[p.id] == null) state.prizeAdvWeights[p.id] = Math.max(0, parseInt(p.weight, 10) || 0);
+  }
+  return state.prizeAdvWeights;
+}
+
+function prizePieSvg(entries, size) {
+  const r = size / 2;
+  const total = entries.reduce((a, e) => a + e.value, 0);
+  if (!entries.length) return '<div class="empty">暂无参与抽奖的奖品</div>';
+  if (total <= 0) {
+    // 权重全为 0：实际抽取为等概率
+    const n = entries.length;
+    const parts = [];
+    let start = -Math.PI / 2;
+    entries.forEach((e, i) => {
+      const angle = (2 * Math.PI) / n;
+      const end = start + angle;
+      parts.push(pieSlicePath(r, r, r, start, end, PIE_COLORS[i % PIE_COLORS.length], e.pct));
+      start = end;
+    });
+    return `<svg class="pz-pie" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="抽奖奖品概率饼图">${parts.join('')}</svg>`;
+  }
+  const visible = entries.filter((e) => e.value > 0);
+  if (visible.length === 1) {
+    const only = visible[0];
+    return `<svg class="pz-pie" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="抽奖奖品概率饼图"><circle cx="${r}" cy="${r}" r="${r}" fill="${only.color}"><title>${esc(only.pct)}</title></circle></svg>`;
+  }
+  const parts = [];
+  let start = -Math.PI / 2;
+  for (const e of visible) {
+    const angle = (e.value / total) * 2 * Math.PI;
+    const end = start + angle;
+    parts.push(pieSlicePath(r, r, r, start, end, e.color, e.pct));
+    start = end;
+  }
+  return `<svg class="pz-pie" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="抽奖奖品概率饼图">${parts.join('')}</svg>`;
+}
+
+function pieSlicePath(cx, cy, r, start, end, color, pct) {
+  const x1 = cx + r * Math.cos(start);
+  const y1 = cy + r * Math.sin(start);
+  const x2 = cx + r * Math.cos(end);
+  const y2 = cy + r * Math.sin(end);
+  const large = end - start > Math.PI ? 1 : 0;
+  const d = `M ${cx} ${cy} L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z`;
+  return `<path d="${d}" fill="${color}" stroke="#faf8ec" stroke-width="1"><title>${esc(pct)}</title></path>`;
+}
+
+function prizeAdvancedEntries() {
+  const weights = prizeAdvancedWeights();
+  const list = prizeAdvancedList();
+  const total = list.reduce((a, p) => a + Math.max(0, weights[p.id] || 0), 0);
+  return {
+    total,
+    entries: list.map((p, i) => {
+      const value = Math.max(0, weights[p.id] || 0);
+      const pct = total <= 0 ? (100 / Math.max(1, list.length)).toFixed(2) + '%' : ((value / total) * 100).toFixed(2) + '%';
+      return { id: p.id, name: p.name || '（未命名）', value, pct, color: PIE_COLORS[i % PIE_COLORS.length] };
+    }),
+  };
+}
+
+function renderPrizeAdvanced() {
+  const box = $('#pz-advanced');
+  if (!box) return;
+  if (!state.prizeAdvanced) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  box.style.display = 'block';
+  const all = state.seniorityPrizes || [];
+  const { entries } = prizeAdvancedEntries();
+  const skipped = all.length - prizeAdvancedList().length;
+  const rows = entries.map((e) => `
+    <tr>
+      <td><span class="pz-chip" style="background:${e.color}"></span>${esc(e.name)}</td>
+      <td><input type="number" min="0" step="1" value="${e.value}" data-pz-weight="${e.id}" oninput="onPrizeWeightInput(${e.id}, this.value)" style="width:110px"></td>
+      <td class="mono" id="pz-pct-${e.id}">${e.pct}</td>
+    </tr>`).join('');
+  box.innerHTML = `
+    <div class="pz-adv">
+      <div class="pz-adv-chart" id="pz-pie-box">${prizePieSvg(entries, 220)}</div>
+      <div class="pz-adv-side">
+        <div class="table-wrap"><table>
+          <thead><tr><th>奖品</th><th style="width:120px">权重</th><th style="width:90px">概率</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="3" class="empty">暂无参与抽奖的奖品</td></tr>'}</tbody>
+        </table></div>
+        <div class="form-hint" style="margin-top:8px">仅统计「参与抽奖」的奖品${skipped > 0 ? `（已排除 ${skipped} 个未参与）` : ''}。直接改权重，左侧饼图与概率即时变化；确认后点「保存权重」生效。</div>
+        <div class="form-hint">权重全为 0 时按等概率抽取；永久身份组若用户已拥有，抽中会自动重抽，饼图概率为未排除该情况前的理论值。</div>
+        <div class="form-actions" style="margin-top:10px">
+          <button class="btn" onclick="savePrizeWeights()">保存权重</button>
+          <button class="btn btn-ghost" onclick="resetPrizeWeights()">还原</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function updatePrizeAdvancedChart() {
+  const { entries } = prizeAdvancedEntries();
+  const pieBox = $('#pz-pie-box');
+  if (pieBox) pieBox.innerHTML = prizePieSvg(entries, 220);
+  for (const e of entries) {
+    const cell = $('#pz-pct-' + e.id);
+    if (cell) cell.textContent = e.pct;
+  }
+}
+
+function togglePrizeAdvanced() {
+  state.prizeAdvanced = !state.prizeAdvanced;
+  if (state.prizeAdvanced) state.prizeAdvWeights = null;
+  const btn = $('#pz-adv-toggle');
+  if (btn) btn.textContent = state.prizeAdvanced ? '退出高级模式' : '高级模式';
+  renderPrizeAdvanced();
+}
+
+function onPrizeWeightInput(id, raw) {
+  const v = Math.max(0, Math.min(1000000, parseInt(raw, 10) || 0));
+  prizeAdvancedWeights()[id] = v;
+  updatePrizeAdvancedChart();
+}
+
+function resetPrizeWeights() {
+  state.prizeAdvWeights = null;
+  renderPrizeAdvanced();
+  toast('已还原为当前保存的权重', 'ok');
+}
+
+async function savePrizeWeights() {
+  const weights = prizeAdvancedWeights();
+  const list = prizeAdvancedList().map((p) => ({ id: p.id, weight: Math.max(0, parseInt(weights[p.id], 10) || 0) }));
+  if (!list.length) { toast('没有可保存的奖品', 'err'); return; }
+  try {
+    const r = await api('/api/seniority/prizes/weights', { method: 'PUT', body: JSON.stringify({ weights: list }) });
+    if (r && Array.isArray(r.prizes)) state.seniorityPrizes = r.prizes;
+    const tbl = $('#pz-table');
+    if (tbl) tbl.innerHTML = prizeRowsHtml();
+    state.prizeAdvWeights = null;
+    renderPrizeAdvanced();
+    toast('权重已保存', 'ok');
+  } catch (e) {
+    toast('保存失败：' + e.message, 'err');
+  }
+}
+
 function prizeRowsHtml() {
   const rows = (state.seniorityPrizes || []).map((p) => `
     <tr>
       <td>${esc(p.name)}</td>
       <td class="mono">${p.role_id ? esc(p.role_id) : '未中奖'}</td>
       <td>${p.weight}</td>
-      <td>${p.role_id ? (p.duration_minutes == null ? '永久' : p.duration_minutes + ' 分钟') : '—'}</td>
+      <td>${p.role_id ? fmtDurationHours(p.duration_minutes) : '—'}</td>
       <td>${p.role_id ? (p.announce ? '开启' : '关闭') : '—'}</td>
       <td>${p.enabled ? '参与' : '不参与'}</td>
       <td><div class="row-actions">
@@ -947,26 +1391,90 @@ function rolePreviewHtml(roleId) {
   if (!id) return '<span class="mono">—</span>';
   return `<span class="shop-item-preview">预览：<button type="button" class="role-mention" data-role-id="${esc(id)}" title="身份组 ID：${esc(id)}（点击复制提及）">@身份组</button></span>`;
 }
+/** 分钟 → 小时显示（数据库仍存分钟） */
+function fmtDurationHours(mins) {
+  if (mins == null) return '永久';
+  const h = mins / 60;
+  const s = Number.isInteger(h) ? String(h) : h.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+  return s + ' 小时';
+}
 function itemRowsHtml() {
-  const rows = (state.seniorityItems || []).map((i) => `
-    <tr>
+  const rows = (state.seniorityItems || []).map((i) => {
+    const isCard = i.item_type === 'INCOME_CARD';
+    return `
+    <tr class="shop-item-row" data-item-id="${i.id}">
+      <td class="drag-cell"><span class="shop-drag-handle" draggable="true" title="拖动排序" aria-label="拖动排序"></span></td>
       <td>${esc(i.name)}</td>
+      <td>${isCard ? '延迟收益卡' : '奖励身份组'}</td>
       <td>${i.price}</td>
-      <td class="mono">${esc(i.role_id)}</td>
-      <td>${i.duration_minutes == null ? '永久' : i.duration_minutes + ' 分钟'}</td>
+      <td class="mono">${isCard ? '—' : (i.role_id ? esc(i.role_id) : '—')}</td>
+      <td>${isCard ? ('有效期 ' + (i.card_days > 0 ? i.card_days + ' 天' : '长期')) : fmtDurationHours(i.duration_minutes)}</td>
       <td>${i.per_user_limit == null ? '不限' : i.per_user_limit}</td>
       <td>${i.stock == null ? '不限' : i.stock}</td>
+      <td>${isCard ? (i.daily_income + ' / 天') : '—'}</td>
       <td>${i.announce ? '开启' : '关闭'}</td>
       <td>${i.enabled ? '已上架' : '已下架'}</td>
-      <td>${rolePreviewHtml(i.role_id)}</td>
+      <td>${isCard ? '—' : rolePreviewHtml(i.role_id)}</td>
       <td><div class="row-actions">
+        <button class="btn btn-ghost btn-sm" onclick="restockItem(${i.id})">补货</button>
         <button class="btn btn-ghost btn-sm" onclick="editItem(${i.id})">编辑</button>
         <button class="btn btn-danger btn-sm" onclick="delItem(${i.id})">删除</button>
       </div></td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
   return `<div class="table-wrap"><table>
-    <thead><tr><th>名称</th><th>价格</th><th>身份组</th><th>时长</th><th>限购</th><th>库存</th><th>购买公告</th><th>上架</th><th>预览</th><th style="text-align:right">操作</th></tr></thead>
-    <tbody>${rows || '<tr><td colspan="10" class="empty">暂无商品</td></tr>'}</tbody></table></div>`;
+    <thead><tr><th style="width:36px"></th><th>名称</th><th>类型</th><th>价格</th><th>身份组</th><th>时长</th><th>限购</th><th>库存</th><th>每日收益</th><th>购买公告</th><th>上架</th><th>预览</th><th style="text-align:right">操作</th></tr></thead>
+    <tbody id="shop-items-body">${rows || '<tr><td colspan="13" class="empty">暂无商品</td></tr>'}</tbody></table></div>`;
+}
+/** 商店商品拖拽排序（原生 HTML5 DnD；仅从把手拖拽，拖放后自动保存） */
+function bindShopDrag() {
+  const tbody = document.getElementById('shop-items-body');
+  if (!tbody) return;
+  let dragRow = null;
+  let saving = false;
+  const getOrder = () => Array.from(tbody.querySelectorAll('tr.shop-item-row')).map((tr) => Number(tr.dataset.itemId));
+  const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+  let originalOrder = getOrder();
+  tbody.querySelectorAll('.shop-drag-handle').forEach((h) => {
+    h.addEventListener('dragstart', (e) => {
+      if (saving) { e.preventDefault(); return; }
+      dragRow = h.closest('tr.shop-item-row');
+      if (!dragRow) { e.preventDefault(); return; }
+      dragRow.classList.add('dragging');
+      try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragRow.dataset.itemId); } catch { /* ignore */ }
+    });
+    h.addEventListener('dragend', async () => {
+      if (!dragRow) return;
+      dragRow.classList.remove('dragging');
+      dragRow = null;
+      const newOrder = getOrder();
+      if (same(newOrder, originalOrder)) return;
+      saving = true;
+      document.body.style.cursor = 'progress';
+      try {
+        const r = await api('/api/seniority/shop/reorder', { method: 'PUT', body: JSON.stringify({ item_ids: newOrder }) });
+        if (r && Array.isArray(r.items)) state.seniorityItems = r.items;
+        originalOrder = newOrder.slice();
+        toast('排序已保存', 'ok');
+      } catch (e) {
+        toast('排序保存失败：' + (e && e.message ? e.message : '未知错误'), 'err');
+        renderSeniorityTab($('#admin-content'));
+      } finally {
+        saving = false;
+        document.body.style.cursor = '';
+      }
+    });
+  });
+  tbody.addEventListener('dragover', (e) => {
+    if (!dragRow || saving) return;
+    e.preventDefault();
+    const target = e.target.closest('tr.shop-item-row');
+    if (!target || target === dragRow) return;
+    const rect = target.getBoundingClientRect();
+    const after = (e.clientY - rect.top) > rect.height / 2;
+    if (after) target.after(dragRow); else target.before(dragRow);
+  });
+  tbody.addEventListener('drop', (e) => { if (dragRow) e.preventDefault(); });
 }
 /** UTC 毫秒 → 本地 datetime-local 字符串（YYYY-MM-DDTHH:mm）；空值返回 ''，避免显示 1970 */
 function msToLocalInput(ms) {
@@ -993,8 +1501,366 @@ function checkinActivityStatus(cfg) {
   if (now >= Number(e)) return '已结束';
   return '进行中';
 }
+/** 商品类型切换：延迟收益卡显示每日收益/有效期/结算文案，隐藏身份组/时长 */
+function onItemTypeChangeShop() {
+  const typeEl = $('#it-type');
+  const card = typeEl && typeEl.value === 'INCOME_CARD';
+  const show = (id, v) => { const el = $('#' + id); if (el) el.style.display = v ? '' : 'none'; };
+  show('it-role', !card);
+  show('it-duration', !card);
+  show('it-income', card);
+  show('it-card-days', card);
+  show('it-settle', card);
+  show('it-card-hint', card);
+}
+function fmtMs(ms) {
+  if (ms == null) return '-';
+  const d = new Date(Number(ms));
+  if (isNaN(d.getTime())) return '-';
+  return d.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+}
+function activityStatusLabel(a) {
+  if (a.status === 'ACTIVE') return '进行中';
+  if (a.status === 'SETTLED') return '已结算';
+  return a.status;
+}
+function renderActivities() {
+  const box = $('#sen-activity-list');
+  if (!box) return;
+  const items = state.seniorityActivities || [];
+  if (!items.length) { box.innerHTML = '<div class="empty">暂无活动</div>'; return; }
+  box.innerHTML = `<div class="table-wrap"><table>
+    <thead><tr><th>标题</th><th>目标身份组</th><th>奖励身份组</th><th>奖励时长</th><th>开始</th><th>结束</th><th>状态</th><th>获胜者</th><th style="text-align:right">操作</th></tr></thead>
+    <tbody>${items.map((a) => `<tr>
+      <td>${esc(a.title || '—')}</td>
+      <td class="mono">${esc(a.target_role_id)}</td>
+      <td class="mono">${esc(a.reward_role_id)}</td>
+      <td>${a.reward_duration_minutes == null ? '永久' : fmtDurationHours(a.reward_duration_minutes)}</td>
+      <td>${fmtMs(a.start_at)}</td>
+      <td>${fmtMs(a.end_at)}</td>
+      <td>${activityStatusLabel(a)}</td>
+      <td>${a.winner_user_id ? (esc(a.winner_user_id) + (a.winner_minutes != null ? '（' + a.winner_minutes + ' 分钟）' : '')) : '—'}</td>
+      <td><div class="row-actions">
+        ${a.status === 'ACTIVE' ? `<button class="btn btn-ghost btn-sm" onclick="settleActivity(${a.id})">结算</button>` : ''}
+        <button class="btn btn-danger btn-sm" onclick="deleteActivity(${a.id})">删除</button>
+      </div></td>
+    </tr>`).join('')}</tbody></table></div>`;
+}
+async function loadActivities() {
+  const box = $('#sen-activity-list');
+  if (!box) return;
+  box.innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    const d = await api('/api/seniority/activities');
+    state.seniorityActivities = d.items || [];
+    renderActivities();
+  } catch (e) {
+    box.innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
+  }
+}
+async function saveActivity() {
+  const title = $('#act-title').value.trim();
+  const target = $('#act-target').value.trim();
+  const reward = $('#act-reward').value.trim();
+  const hours = $('#act-duration').value.trim();
+  const start = localInputToMs($('#act-start').value);
+  const end = localInputToMs($('#act-end').value);
+  if (!/^\d{6,25}$/.test(target)) { toast('目标身份组 ID 格式不正确', 'err'); return; }
+  if (!/^\d{6,25}$/.test(reward)) { toast('奖励身份组 ID 格式不正确', 'err'); return; }
+  if (start == null || end == null) { toast('请填写开始与结束时间', 'err'); return; }
+  if (start >= end) { toast('结束时间必须晚于开始时间', 'err'); return; }
+  const duration = hours === '' ? null : Math.round(parseFloat(hours) * 60);
+  try {
+    await api('/api/seniority/activities', { method: 'POST', body: JSON.stringify({ title, target_role_id: target, reward_role_id: reward, reward_duration_minutes: duration, start_at: start, end_at: end }) });
+    toast('活动已添加', 'ok');
+    loadActivities();
+  } catch (e) { toast('添加失败：' + e.message, 'err'); }
+}
+async function settleActivity(id) {
+  if (!confirm('确认立即结算该活动？累计时长最多者将获得奖励身份组。')) return;
+  try {
+    const r = await api(`/api/seniority/activities/${id}/settle`, { method: 'POST' });
+    toast(r.message || '已结算', 'ok');
+    loadActivities();
+  } catch (e) { toast('结算失败：' + e.message, 'err'); }
+}
+async function deleteActivity(id) {
+  if (!confirm('确定删除该活动？参与统计会一并删除。')) return;
+  try { await api(`/api/seniority/activities/${id}`, { method: 'DELETE' }); toast('已删除', 'ok'); loadActivities(); } catch (e) { toast(e.message, 'err'); }
+}
+async function loadTasks() {
+  const box = $('#sen-task-list');
+  if (!box) return;
+  box.innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    const d = await api('/api/seniority/tasks');
+    state.seniorityTasks = d.items || [];
+    renderTasks();
+  } catch (e) {
+    box.innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
+  }
+}
+function renderTasks() {
+  const box = $('#sen-task-list');
+  if (!box) return;
+  const items = state.seniorityTasks || [];
+  if (!items.length) { box.innerHTML = '<div class="empty">暂无任务</div>'; return; }
+  box.innerHTML = `<div class="table-wrap"><table>
+    <thead><tr><th>任务名称</th><th>条件</th><th>奖励资历</th><th>状态</th><th style="text-align:right">操作</th></tr></thead>
+    <tbody>${items.map((t) => `<tr>
+      <td>${esc(t.title || '日榜前 ' + t.top_n)}</td>
+      <td>日榜前 ${t.top_n} 名</td>
+      <td>+${t.reward}</td>
+      <td>${t.enabled ? '启用' : '停用'}</td>
+      <td><div class="row-actions">
+        <button class="btn btn-ghost btn-sm" onclick="toggleTask(${t.id})">${t.enabled ? '停用' : '启用'}</button>
+        <button class="btn btn-danger btn-sm" onclick="deleteTaskRow(${t.id})">删除</button>
+      </div></td>
+    </tr>`).join('')}</tbody></table></div>`;
+}
+async function saveTaskForm() {
+  const title = $('#task-title').value.trim();
+  const topN = parseInt($('#task-topn').value, 10);
+  const reward = parseInt($('#task-reward').value, 10);
+  if (!Number.isInteger(topN) || topN < 1 || topN > 20) { toast('前 N 名须为 1-20 的整数', 'err'); return; }
+  if (!Number.isInteger(reward) || reward < 1 || reward > 100000) { toast('奖励资历须为 1-100000 的整数', 'err'); return; }
+  try {
+    await api('/api/seniority/tasks', { method: 'POST', body: JSON.stringify({ title, top_n: topN, reward, enabled: 1 }) });
+    toast('任务已添加', 'ok');
+    $('#task-title').value = '';
+    $('#task-topn').value = '';
+    $('#task-reward').value = '';
+    loadTasks();
+  } catch (e) { toast('添加失败：' + e.message, 'err'); }
+}
+async function toggleTask(id) {
+  const t = (state.seniorityTasks || []).find((x) => x.id === id);
+  if (!t) return;
+  try {
+    await api('/api/seniority/tasks', { method: 'POST', body: JSON.stringify({ id: t.id, title: t.title, top_n: t.top_n, reward: t.reward, enabled: t.enabled ? 0 : 1 }) });
+    toast(t.enabled ? '已停用' : '已启用', 'ok');
+    loadTasks();
+  } catch (e) { toast(e.message, 'err'); }
+}
+async function deleteTaskRow(id) {
+  if (!confirm('确定删除该任务？已发放的奖励不受影响。')) return;
+  try { await api(`/api/seniority/tasks/${id}`, { method: 'DELETE' }); toast('已删除', 'ok'); loadTasks(); } catch (e) { toast(e.message, 'err'); }
+}
+async function loadPushes() {
+  const box = $('#sen-push-list');
+  if (!box) return;
+  box.innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    const d = await api('/api/seniority/heat-pushes?status=PENDING');
+    state.heatPushes = d.items || [];
+    renderPushes();
+  } catch (e) {
+    box.innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
+  }
+}
+function pushEntries(row) {
+  try { const arr = JSON.parse(row.entries); return Array.isArray(arr) ? arr : []; } catch { return []; }
+}
+function renderPushes() {
+  const box = $('#sen-push-list');
+  if (!box) return;
+  const items = state.heatPushes || [];
+  if (!items.length) { box.innerHTML = '<div class="empty">暂无待确认推送</div>'; return; }
+  box.innerHTML = `<div class="table-wrap"><table>
+    <thead><tr><th>日期</th><th>发起人</th><th>条数</th><th>含作者</th><th>提交时间</th><th style="text-align:right">操作</th></tr></thead>
+    <tbody>${items.map((p) => {
+      const arr = pushEntries(p);
+      const withOwner = arr.filter((e) => (e.owner_id || '').trim()).length;
+      return `<tr>
+        <td>${esc(p.day || '')}</td>
+        <td class="mono">${esc(p.requested_by || '—')}</td>
+        <td>${arr.length}</td>
+        <td>${withOwner}/${arr.length}</td>
+        <td>${esc(p.created_at || '')}</td>
+        <td><div class="row-actions">
+          <button class="btn btn-ghost btn-sm" onclick="confirmPush(${p.id})">确认并结算</button>
+          <button class="btn btn-danger btn-sm" onclick="rejectPush(${p.id})">否决</button>
+        </div></td>
+      </tr>`;
+    }).join('')}</tbody></table></div>`;
+}
+async function confirmPush(id) {
+  if (!confirm('确认结算这次推送？将按「日榜前 N 名」任务给对应作者发资历，重复确认不会重复发。')) return;
+  try {
+    const r = await api(`/api/seniority/heat-pushes/${id}/confirm`, { method: 'POST' });
+    toast(r.message || '已结算', 'ok');
+    loadPushes();
+    loadSeniorityAccounts(1);
+  } catch (e) { toast('结算失败：' + e.message, 'err'); }
+}
+async function rejectPush(id) {
+  if (!confirm('确认否决这次推送？本次不会发放任何奖励。')) return;
+  try {
+    const r = await api(`/api/seniority/heat-pushes/${id}/reject`, { method: 'POST' });
+    toast(r.message || '已否决', 'ok');
+    loadPushes();
+  } catch (e) { toast('否决失败：' + e.message, 'err'); }
+}
+async function renderSeniorityReadOnly(content) {
+  content.innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    const [c, t, p, a] = await Promise.all([
+      api('/api/seniority/config'),
+      api('/api/seniority/tasks'),
+      api('/api/seniority/heat-pushes?status=PENDING'),
+      api('/api/seniority/accounts?page=1'),
+    ]);
+    const cfg = c.config || {};
+    state.seniorityItems = c.items || [];
+    const acc = state.seniorityAccess || {};
+    const shopRows = (c.items || []).length
+      ? c.items.map((i) => `<tr><td>${esc(i.name)}</td><td>${i.price}</td><td>${i.stock == null ? '不限' : i.stock}</td><td>${esc(i.item_type === 'INCOME_CARD' ? '延迟收益卡' : '身份组')}</td><td><button class="btn btn-ghost btn-sm" onclick="restockItem(${i.id})">补货</button></td></tr>`).join('')
+      : '<tr><td colspan="5" class="empty">暂无商品</td></tr>';
+    const tasks = t.items || [];
+    const pushes = p.items || [];
+    const accounts = a.items || [];
+    const taskRows = tasks.length
+      ? tasks.map((x) => `<tr><td>${esc(x.title || '日榜前 ' + x.top_n)}</td><td>日榜前 ${x.top_n} 名</td><td>+${x.reward}</td><td>${x.enabled ? '启用' : '停用'}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="empty">暂无任务</td></tr>';
+    const pushRows = pushes.length
+      ? pushes.map((x) => `<tr><td>${esc(x.day || '')}</td><td class="mono">${esc(x.requested_by || '—')}</td><td>${pushEntries(x).length}</td><td>${esc(x.created_at || '')}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="empty">暂无待确认推送</td></tr>';
+    const accRows = accounts.length
+      ? accounts.map((x) => `<tr><td class="mono">${esc(x.user_id)}</td><td>${x.balance ?? 0}</td><td>${x.total_earned ?? 0}</td></tr>`).join('')
+      : '<tr><td colspan="3" class="empty">暂无账户</td></tr>';
+    content.innerHTML = `
+      <div class="tab-head"><h2 class="tab-title">资历系统（只读）</h2></div>
+      <div class="form-hint">你拥有查看权限；修改配置仅限所有者。</div>
+      <div class="table-wrap" style="margin-top:14px"><table><tbody>
+        <tr><th style="text-align:left">每次签到资历</th><td>${cfg.checkin_amount ?? 0}</td></tr>
+        <tr><th style="text-align:left">抽奖消耗</th><td>${cfg.lottery_cost ?? 0}</td></tr>
+        <tr><th style="text-align:left">时区</th><td>${esc(cfg.timezone || '')}</td></tr>
+        <tr><th style="text-align:left">测试模式</th><td>${cfg.test_mode ? '开启' : '关闭'}</td></tr>
+        <tr><th style="text-align:left">可访问权限</th><td>${cfg.seniority_access === 'ADMIN' ? '所有者 + 管理员（只读）' : '仅所有者'}</td></tr>
+      </tbody></table></div>
+      <div class="tab-head" style="margin-top:22px"><h3 style="font-size:15px">任务</h3></div>
+      <div class="table-wrap"><table><thead><tr><th>任务名称</th><th>条件</th><th>奖励资历</th><th>状态</th></tr></thead><tbody>${taskRows}</tbody></table></div>
+      <div class="tab-head" style="margin-top:22px"><h3 style="font-size:15px">待确认的热度推送</h3></div>
+      <div class="table-wrap"><table><thead><tr><th>日期</th><th>发起人</th><th>条数</th><th>提交时间</th></tr></thead><tbody>${pushRows}</tbody></table></div>
+      <div class="tab-head" style="margin-top:22px"><h3 style="font-size:15px">用户资历账户（前 ${accounts.length} 条）</h3></div>
+      <div class="table-wrap"><table><thead><tr><th>用户 ID</th><th>余额</th><th>累计获得</th></tr></thead><tbody>${accRows}</tbody></table></div>
+      ${acc.can_test ? `<div class="tab-head" style="margin-top:22px"><h3 style="font-size:15px">测试发放</h3></div>
+        <div class="filters" style="margin-top:8px;align-items:center">
+          <input id="sen-test-target" placeholder="目标用户 ID（纯数字）" style="min-width:220px">
+          <input id="sen-test-amount" type="number" min="1" max="100000" placeholder="发放数量" style="width:150px">
+          <button class="btn" onclick="testGrantToUser()">向指定用户发放</button>
+        </div>
+        <div class="form-hint">仅在你被勾选「使用测试模式」时可用；会实际写入余额与流水。</div>` : ''}
+      ${acc.can_shop ? `<div class="tab-head" style="margin-top:22px"><h3 style="font-size:15px">商店商品</h3></div>
+        <div class="table-wrap"><table><thead><tr><th>名称</th><th>价格</th><th>库存</th><th>类型</th><th style="text-align:right">操作</th></tr></thead><tbody>${shopRows}</tbody></table></div>
+        <div class="form-hint">仅在你被勾选「管理商店」时可补货；编辑/删除/排序仍属所有者。</div>` : ''}`;
+  } catch (e) {
+    content.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
+  }
+}
+async function loadSeniorityPerms() {
+  try {
+    const d = await api('/api/seniority/perms');
+    state.seniorityPermList = d.items || [];
+    const sel = $('#sen-mod');
+    if (!sel) return;
+    sel.innerHTML = state.seniorityPermList.length
+      ? state.seniorityPermList.map((m) => `<option value="${esc(m.discord_id)}">${esc(m.username || m.discord_id)}（${esc(m.discord_id)}）</option>`).join('')
+      : '<option value="">暂无管理员</option>';
+    onSeniorityModChange();
+  } catch (e) {
+    const sel = $('#sen-mod');
+    if (sel) sel.innerHTML = '<option value="">加载失败</option>';
+  }
+}
+const MOD_PERM_IDS = [
+  ['view', 'sen-perm-view'],
+  ['test', 'sen-perm-test'],
+  ['shop', 'sen-perm-shop'],
+  ['prize', 'sen-perm-prize'],
+  ['activity', 'sen-perm-activity'],
+  ['task', 'sen-perm-task'],
+  ['push', 'sen-perm-push'],
+  ['pending', 'sen-perm-pending'],
+  ['config', 'sen-perm-config'],
+];
+function onSeniorityModChange() {
+  const sel = $('#sen-mod');
+  if (!sel) return;
+  const id = sel.value;
+  const item = (state.seniorityPermList || []).find((m) => m.discord_id === id);
+  const perms = item ? item.perms || [] : [];
+  for (const [key, domId] of MOD_PERM_IDS) {
+    const el = $('#' + domId);
+    if (el) el.checked = perms.includes(key);
+  }
+}
+async function saveSeniorityPerms() {
+  const sel = $('#sen-mod');
+  const id = sel ? sel.value : '';
+  if (!id) { toast('请先选择管理员', 'err'); return; }
+  const perms = [];
+  for (const [key, domId] of MOD_PERM_IDS) {
+    const el = $('#' + domId);
+    if (el && el.checked) perms.push(key);
+  }
+  try {
+    await api('/api/seniority/perms', { method: 'POST', body: JSON.stringify({ discord_id: id, perms }) });
+    toast('已保存该管理员权限', 'ok');
+    loadSeniorityPerms();
+  } catch (e) { toast('保存失败：' + e.message, 'err'); }
+}
+function applySeniorityPermSections(content) {
+  const isOwner = state.me && state.me.moderator.role === 'owner';
+  const perms = (state.seniorityAccess && state.seniorityAccess.perms) || [];
+  const can = (p) => isOwner || perms.includes(p);
+  const map = {
+    '公示 · 奖池/商店活动通知': 'config',
+    '签到奖励': 'config',
+    '测试模式': 'test',
+    '红包系统': 'config',
+    '限时活动': 'activity',
+    '任务': 'task',
+    '待确认的热度推送': 'push',
+    '抽奖奖品': 'prize',
+    '商店商品': 'shop',
+    '用户资历账户': 'view',
+    '发放失败待办': 'pending',
+  };
+  const heads = Array.from(content.querySelectorAll('.tab-head'));
+  for (const head of heads) {
+    const text = (head.textContent || '').trim();
+    const key = Object.keys(map).find((k) => text.includes(k));
+    if (!key || can(map[key])) continue;
+    let node = head;
+    while (node) {
+      const next = node.nextElementSibling;
+      node.style.display = 'none';
+      node = next;
+      if (node && node.classList.contains('tab-head')) break;
+    }
+  }
+  if (!can('config')) {
+    content.querySelectorAll('.filters input, .filters textarea, .filters select, textarea').forEach((el) => { el.disabled = true; });
+    content.querySelectorAll('button').forEach((b) => {
+      const t = b.textContent || '';
+      if (t.includes('保存配置') || t.includes('保存公示') || t.includes('保存红包配置')) b.style.display = 'none';
+    });
+  }
+  if (!isOwner) {
+    const mod = content.querySelector('#sen-mod');
+    if (mod && mod.closest('label')) mod.closest('label').style.display = 'none';
+    const pv = content.querySelector('#sen-perm-view');
+    if (pv && pv.closest('label')) pv.closest('label').style.display = 'none';
+    content.querySelectorAll('button').forEach((b) => { if ((b.textContent || '').includes('保存该管理员权限')) b.style.display = 'none'; });
+  }
+}
 async function renderSeniorityTab(content) {
-  if (!state.me || state.me.moderator.role !== 'owner') { content.innerHTML = '<div class="empty">仅所有者可配置资历系统</div>'; return; }
+  if (!state.me) { content.innerHTML = '<div class="empty">请先登录</div>'; return; }
+  const isOwner = state.me.moderator.role === 'owner';
+  const perms = (state.seniorityAccess && state.seniorityAccess.perms) || [];
+  const can = (p) => isOwner || perms.includes(p);
+  if (!can('view')) { content.innerHTML = '<div class="empty">无资历板块查看权限</div>'; return; }
   content.innerHTML = '<div class="empty">加载中…</div>';
   try {
     const data = await api('/api/seniority/config');
@@ -1010,9 +1876,21 @@ async function renderSeniorityTab(content) {
         <label style="font-size:12px;color:var(--text-dim)">每次抽奖消耗<br><input id="sen-cost" type="number" min="0" value="${cfg.lottery_cost ?? 2}" style="width:110px"></label>
         <label style="font-size:12px;color:var(--text-dim)">时区<br><input id="sen-tz" value="${esc(cfg.timezone || 'Asia/Shanghai')}" style="width:150px"></label>
         <label style="font-size:12px;color:var(--text-dim)">公告频道 ID（可留空）<br><input id="sen-announce" value="${esc(cfg.announce_channel_id || '')}" placeholder="纯数字 ID" style="min-width:170px"></label>
+        <label style="font-size:12px;color:var(--text-dim)">荣誉柜特权身份组 ID（可留空）<br><input id="sen-wpriv" value="${esc(cfg.wardrobe_priv_role_id || '')}" placeholder="纯数字 ID" style="min-width:190px"></label>
+        <label style="font-size:12px;color:var(--text-dim)">特权可自由穿脱的身份组 ID（逗号分隔）<br><input id="sen-wfree" value="${esc(cfg.wardrobe_free_role_ids || '')}" placeholder="id1,id2,..." style="min-width:260px"></label>
+        <label style="font-size:12px;color:var(--text-dim)">授权管理员<br><select id="sen-mod" onchange="onSeniorityModChange()"></select></label>
+        <label style="font-size:12px;color:var(--text-dim)">该管理员权限<br><span class="check-opt"><input type="checkbox" id="sen-perm-view"> 查看板块</span> <span class="check-opt"><input type="checkbox" id="sen-perm-test"> 使用测试模式</span> <span class="check-opt"><input type="checkbox" id="sen-perm-shop"> 管理商店</span> <span class="check-opt"><input type="checkbox" id="sen-perm-prize"> 管理抽奖奖品</span> <span class="check-opt"><input type="checkbox" id="sen-perm-activity"> 管理限时活动</span> <span class="check-opt"><input type="checkbox" id="sen-perm-task"> 管理任务</span> <span class="check-opt"><input type="checkbox" id="sen-perm-push"> 处理热度推送</span> <span class="check-opt"><input type="checkbox" id="sen-perm-pending"> 处理失败待办</span> <span class="check-opt"><input type="checkbox" id="sen-perm-config"> 修改资历配置</span></label>
+        <button class="btn btn-ghost btn-sm" onclick="saveSeniorityPerms()">保存该管理员权限</button>
         <button class="btn" onclick="saveSeniorityConfig()">保存配置</button>
       </div>
       <div class="form-hint">所有数值、身份组、频道均由本页配置；留空的身份组/频道表示不启用。</div>
+
+      <div class="tab-head" style="margin-top:26px"><h3 style="font-size:15px">公示 · 奖池/商店活动通知</h3></div>
+      <div class="form-group" style="max-width:680px">
+        <textarea id="sen-notice" style="min-height:90px" placeholder="用于 /公示 第一板块，可留空；支持多行">${esc(cfg.notice_announcement || '')}</textarea>
+        <div class="form-hint">用于 /公示 第一板块；卡池概率由奖品权重自动生成，无需填写。最多 1500 字。公告里写 <b>@[身份组ID]</b> 或 <b>@身份组ID</b> 会渲染成对应身份组提及。</div>
+      </div>
+      <div class="form-actions"><button class="btn" onclick="saveSeniorityConfig()">保存公示</button></div>
 
       <div class="tab-head" style="margin-top:26px"><h3 style="font-size:15px">签到奖励</h3></div>
       <div class="filters" style="align-items:flex-end">
@@ -1049,14 +1927,55 @@ async function renderSeniorityTab(content) {
         <div class="form-hint">发放对象为上面填写的目标用户；未填写有效用户 ID 不会发放；单次上限 100000；该操作会实际增加资历并生成流水，不可撤销。</div>
       </div>
 
-      <div class="tab-head" style="margin-top:26px"><h3 style="font-size:15px">抽奖奖品</h3></div>
-      ${prizeRowsHtml()}
+      <div class="tab-head" style="margin-top:26px"><h3 style="font-size:15px">红包系统</h3></div>
+      <div class="filters" style="align-items:center">
+        <label class="check-opt"><input type="checkbox" id="rp-enabled" ${cfg.red_packet_enabled ? 'checked' : ''}> 启用发红包</label>
+        <label style="font-size:12px;color:var(--text-dim)">每人每天最多发<br><input id="rp-daily" type="number" min="0" max="99" value="${cfg.red_packet_daily_limit ?? 3}" style="width:90px"></label>
+        <label style="font-size:12px;color:var(--text-dim)">单个红包个数上限<br><input id="rp-max-count" type="number" min="1" max="99" value="${cfg.red_packet_max_count ?? 99}" style="width:100px"></label>
+        <label style="font-size:12px;color:var(--text-dim)">单个红包金额上限<br><input id="rp-max-amount" type="number" min="1" max="1000" value="${cfg.red_packet_max_amount ?? 1000}" style="width:110px"></label>
+        <label style="font-size:12px;color:var(--text-dim)">默认备注（用 | 分隔候选）<br><input id="rp-remarks" value="${esc(cfg.red_packet_default_remarks || '')}" placeholder="来取我资历|是兄弟就来领我" style="min-width:280px"></label>
+        <label style="font-size:12px;color:var(--text-dim)">手气王身份组 ID（可留空）<br><input id="rp-lucky-role" value="${esc(cfg.red_packet_lucky_role_id || '')}" placeholder="纯数字 ID" style="min-width:190px"></label>
+        <label style="font-size:12px;color:var(--text-dim)">手气王时长（分钟，0=不启用）<br><input id="rp-lucky-min" type="number" min="0" max="525600" value="${cfg.red_packet_lucky_duration_minutes ?? 0}" style="width:150px"></label>
+      </div>
+      <div class="form-hint">拼手气红包，每人至少 1 资历；备注留空时从上面候选中随机取一条。上限受 Discord 约束：个数 1-99，金额 1-1000。</div>
+      <div class="form-actions"><button class="btn" onclick="saveSeniorityConfig()">保存红包配置</button></div>
+
+      <div class="tab-head" style="margin-top:26px"><h3 style="font-size:15px">限时活动</h3><button class="btn btn-ghost btn-sm" onclick="loadActivities()">刷新</button></div>
+      <div id="sen-activity-list"><div class="empty">加载中…</div></div>
+      <div class="form-hint" style="margin-top:8px">模式「比比谁更黑」：活动期内通过抽奖累计抽到「目标身份组」的时长最多者，结束时获得「奖励身份组」（时长由下方填写，留空=永久）。</div>
+      <div class="filters" style="margin-top:8px;align-items:center">
+        <input id="act-title" placeholder="活动标题（可选）" style="min-width:160px">
+        <input id="act-target" placeholder="目标身份组 ID" style="min-width:170px">
+        <input id="act-reward" placeholder="奖励身份组 ID" style="min-width:170px">
+        <input id="act-duration" type="number" min="0" step="0.5" placeholder="奖励时长(小时,空=永久)" style="width:190px">
+        <input id="act-start" type="datetime-local" style="min-width:190px">
+        <input id="act-end" type="datetime-local" style="min-width:190px">
+        <button class="btn" onclick="saveActivity()">添加活动</button>
+      </div>
+
+      <div class="tab-head" style="margin-top:26px"><h3 style="font-size:15px">任务</h3><button class="btn btn-ghost btn-sm" onclick="loadTasks()">刷新</button></div>
+      <div id="sen-task-list"><div class="empty">加载中…</div></div>
+      <div class="form-hint" style="margin-top:8px">当前支持：日榜前 N 名 → 帖子作者获得资历，每人每任务每天最多一次。数据由热度 bot 每天 0 点发榜后推送。</div>
+      <div class="filters" style="margin-top:8px;align-items:center">
+        <input id="task-title" placeholder="任务名称（如：日榜上榜奖励）" style="min-width:200px">
+        <input id="task-topn" type="number" min="1" max="20" placeholder="前 N 名" style="width:120px">
+        <input id="task-reward" type="number" min="1" max="100000" placeholder="奖励资历" style="width:130px">
+        <button class="btn" onclick="saveTaskForm()">添加任务</button>
+      </div>
+
+      <div class="tab-head" style="margin-top:18px"><h3 style="font-size:15px">待确认的热度推送</h3><button class="btn btn-ghost btn-sm" onclick="loadPushes()">刷新</button></div>
+      <div id="sen-push-list"><div class="empty">加载中…</div></div>
+      <div class="form-hint" style="margin-top:6px">手动推送（热度 bot 的 /heat push）会先进入这里；点「确认」才按任务规则结算，点「否决」本次不发。自动推送不经过此列表。</div>
+
+      <div class="tab-head" style="margin-top:26px"><h3 style="font-size:15px">抽奖奖品</h3><button class="btn btn-ghost btn-sm" id="pz-adv-toggle" onclick="togglePrizeAdvanced()">高级模式</button></div>
+      <div id="pz-advanced" style="display:none"></div>
+      <div id="pz-table">${prizeRowsHtml()}</div>
       <div class="form-hint" style="margin-top:10px">新增奖品：填写下方字段后点「保存奖品」。修改已有奖品：先点表格中的「编辑」载入，再改字段后保存。</div>
       <div class="filters" style="margin-top:8px;align-items:center">
         <input id="pz-name" placeholder="奖品名称" style="flex:1.4;min-width:120px">
         <input id="pz-role" placeholder="奖励身份组 ID（留空=未中奖）" style="flex:1.4;min-width:140px">
         <input id="pz-weight" type="number" min="0" placeholder="权重" style="width:90px">
-        <input id="pz-duration" type="number" min="1" placeholder="时长(分钟,空=永久)" style="width:170px">
+        <input id="pz-duration" type="number" min="0" step="0.5" placeholder="时长(小时,空=永久)" style="width:170px">
       </div>
       <div class="form-hint">奖励身份组可留空：留空表示该奖品为「未中奖」，仍按权重参与抽取；抽中后仅按名称提示未抽中、照常扣费、不发放身份组，也不发中奖公告。</div>
       <div class="check-grid">
@@ -1075,13 +1994,22 @@ async function renderSeniorityTab(content) {
       ${itemRowsHtml()}
       <div class="form-hint" style="margin-top:10px">新增商品：填写下方字段后点「保存商品」。修改已有商品：先点表格中的「编辑」载入，再改字段后保存。</div>
       <div class="filters" style="margin-top:8px;align-items:center">
+        <select id="it-type" onchange="onItemTypeChangeShop()">
+          <option value="ROLE">奖励身份组</option>
+          <option value="INCOME_CARD">延迟收益卡</option>
+        </select>
         <input id="it-name" placeholder="商品名称" style="flex:1.4;min-width:120px">
         <input id="it-price" type="number" min="0" placeholder="价格(资历)" style="width:120px">
         <input id="it-role" placeholder="奖励身份组 ID" style="flex:1.4;min-width:140px">
-        <input id="it-duration" type="number" min="1" placeholder="时长(分钟,空=永久)" style="width:170px">
+        <input id="it-duration" type="number" min="0" step="0.5" placeholder="时长(小时,空=永久)" style="width:170px">
+        <input id="it-income" type="number" min="0" placeholder="每日收益(资历)" style="width:150px;display:none">
+        <input id="it-card-days" type="number" min="0" placeholder="有效期天数(0=长期)" style="width:170px;display:none">
+        <input id="it-settle" placeholder="结算文案(可含 {item} {days} {income} {total} [zili])" style="flex:1.8;min-width:240px;display:none">
         <input id="it-limit" type="number" min="0" placeholder="每人限购(空=不限)" style="width:150px">
         <input id="it-stock" type="number" min="0" placeholder="库存(空=不限)" style="width:140px">
+        <input id="it-restock" type="number" min="0" placeholder="补货值(空=未设置)" style="width:170px">
       </div>
+      <div class="form-hint" id="it-card-hint" style="display:none">延迟收益卡：购买后按自然日累计每日收益，在 /签到 时一起结算；结算文案支持 {item} {days} {income} {total}，其中 <b>[zili]</b> 会替换为本次结算金额（含补结）。留空用默认文案。</div>
       <div class="check-grid">
         <div class="check-item">
           <label class="check-opt" for="it-enabled"><input type="checkbox" id="it-enabled" checked aria-describedby="it-enabled-tip"><span class="check-name">上架销售</span></label>
@@ -1101,8 +2029,21 @@ async function renderSeniorityTab(content) {
       <div id="sen-pending"><div class="empty">加载中…</div></div>`;
     state.seniorityPrizeEditId = null;
     state.seniorityItemEditId = null;
+    bindShopDrag();
+    onItemTypeChangeShop();
+    state.prizeAdvWeights = null;
+    if (state.prizeAdvanced) {
+      const btn = $('#pz-adv-toggle');
+      if (btn) btn.textContent = '退出高级模式';
+    }
+    renderPrizeAdvanced();
+    if (can('activity')) loadActivities();
+    if (can('task')) loadTasks();
+    if (can('push')) loadPushes();
+    if (isOwner) loadSeniorityPerms();
+    applySeniorityPermSections(content);
     loadSeniorityAccounts(1);
-    loadSeniorityPending();
+    if (can('pending')) loadSeniorityPending();
   } catch (e) {
     content.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
   }
@@ -1122,6 +2063,9 @@ async function saveSeniorityConfig() {
     if (!activityBlessing) { toast('活动奖励>0 时请填写活动祝福文案', 'err'); return; }
     if (actStart == null || actEnd == null) { toast('活动奖励>0 时请填写开始与结束时间', 'err'); return; }
   }
+  const noticeEl = $('#sen-notice');
+  const notice = noticeEl ? noticeEl.value : '';
+  if (notice.trim().length > 1500) { toast('公示公告不超过 1500 字', 'err'); return; }
   const body = {
     permission_role_id: $('#sen-perm').value.trim(),
     checkin_amount: parseInt($('#sen-checkin').value, 10),
@@ -1135,6 +2079,16 @@ async function saveSeniorityConfig() {
     activity_blessing: activityBlessing,
     activity_start: actStart,
     activity_end: actEnd,
+    notice_announcement: notice.trim(),
+    wardrobe_priv_role_id: $('#sen-wpriv').value.trim(),
+    wardrobe_free_role_ids: $('#sen-wfree').value.trim(),
+    red_packet_enabled: $('#rp-enabled') && $('#rp-enabled').checked ? 1 : 0,
+    red_packet_daily_limit: parseInt($('#rp-daily').value, 10) || 0,
+    red_packet_max_count: parseInt($('#rp-max-count').value, 10) || 99,
+    red_packet_max_amount: parseInt($('#rp-max-amount').value, 10) || 1000,
+    red_packet_default_remarks: $('#rp-remarks').value.trim(),
+    red_packet_lucky_role_id: $('#rp-lucky-role').value.trim(),
+    red_packet_lucky_duration_minutes: parseInt($('#rp-lucky-min').value, 10) || 0,
   };
   try {
     await api('/api/seniority/config', { method: 'PUT', body: JSON.stringify(body) });
@@ -1190,7 +2144,7 @@ function editPrize(id) {
   $('#pz-name').value = p.name;
   $('#pz-role').value = p.role_id == null ? '' : p.role_id;
   $('#pz-weight').value = p.weight;
-  $('#pz-duration').value = p.duration_minutes == null ? '' : p.duration_minutes;
+  $('#pz-duration').value = p.duration_minutes == null ? '' : (p.duration_minutes / 60);
   $('#pz-announce').checked = !!p.announce;
   $('#pz-enabled').checked = !!p.enabled;
   toast('已载入奖品，修改后点“保存奖品”', '');
@@ -1201,7 +2155,7 @@ async function savePrize() {
     name: $('#pz-name').value.trim(),
     role_id: $('#pz-role').value.trim() || null,
     weight: parseInt($('#pz-weight').value, 10) || 0,
-    duration_minutes: $('#pz-duration').value.trim() === '' ? null : parseInt($('#pz-duration').value, 10),
+    duration_minutes: $('#pz-duration').value.trim() === '' ? null : Math.round(parseFloat($('#pz-duration').value) * 60),
     announce: $('#pz-announce').checked ? 1 : 0,
     enabled: $('#pz-enabled').checked ? 1 : 0,
   };
@@ -1222,28 +2176,48 @@ function editItem(id) {
   state.seniorityItemEditId = id;
   $('#it-name').value = it.name;
   $('#it-price').value = it.price;
-  $('#it-role').value = it.role_id;
-  $('#it-duration').value = it.duration_minutes == null ? '' : it.duration_minutes;
+  if ($('#it-type')) $('#it-type').value = it.item_type === 'INCOME_CARD' ? 'INCOME_CARD' : 'ROLE';
+  $('#it-role').value = it.role_id || '';
+  $('#it-duration').value = it.duration_minutes == null ? '' : (it.duration_minutes / 60);
+  if ($('#it-income')) $('#it-income').value = it.daily_income ?? 0;
+  if ($('#it-card-days')) $('#it-card-days').value = it.card_days ?? 0;
+  if ($('#it-settle')) $('#it-settle').value = it.settle_text || '';
   $('#it-limit').value = it.per_user_limit == null ? '' : it.per_user_limit;
   $('#it-stock').value = it.stock == null ? '' : it.stock;
+  if ($('#it-restock')) $('#it-restock').value = it.restock_to > 0 ? it.restock_to : '';
   $('#it-announce').checked = !!it.announce;
   $('#it-enabled').checked = !!it.enabled;
+  onItemTypeChangeShop();
   toast('已载入商品，修改后点“保存商品”', '');
 }
 async function saveItem() {
+  const itemType = ($('#it-type') && $('#it-type').value) || 'ROLE';
+  const dailyIncome = $('#it-income') ? parseInt($('#it-income').value, 10) : 0;
+  const cardDays = $('#it-card-days') ? parseInt($('#it-card-days').value, 10) : 0;
   const body = {
     id: state.seniorityItemEditId || undefined,
     name: $('#it-name').value.trim(),
     price: parseInt($('#it-price').value, 10),
+    item_type: itemType,
     role_id: $('#it-role').value.trim(),
-    duration_minutes: $('#it-duration').value.trim() === '' ? null : parseInt($('#it-duration').value, 10),
+    duration_minutes: $('#it-duration').value.trim() === '' ? null : Math.round(parseFloat($('#it-duration').value) * 60),
     per_user_limit: $('#it-limit').value.trim() === '' ? null : parseInt($('#it-limit').value, 10),
     stock: $('#it-stock').value.trim() === '' ? null : parseInt($('#it-stock').value, 10),
+    daily_income: Number.isInteger(dailyIncome) ? dailyIncome : 0,
+    card_days: Number.isInteger(cardDays) ? cardDays : 0,
+    settle_text: $('#it-settle') ? $('#it-settle').value.trim() : '',
+    restock_to: $('#it-restock') && $('#it-restock').value.trim() !== '' ? parseInt($('#it-restock').value, 10) : 0,
     announce: $('#it-announce').checked ? 1 : 0,
     enabled: $('#it-enabled').checked ? 1 : 0,
   };
-  if (!body.name || !body.role_id) { toast('请填写商品名称与身份组 ID', 'err'); return; }
+  if (!body.name) { toast('请填写商品名称', 'err'); return; }
+  if (itemType === 'ROLE' && !body.role_id) { toast('奖励身份组商品必须填写身份组 ID', 'err'); return; }
   if (!Number.isInteger(body.price) || body.price < 0) { toast('请填写正确的价格', 'err'); return; }
+  if (!Number.isInteger(body.restock_to) || body.restock_to < 0) { toast('补货值需为非负整数（0=未设置）', 'err'); return; }
+  if (itemType === 'INCOME_CARD') {
+    if (!Number.isInteger(dailyIncome) || dailyIncome < 0) { toast('每日收益需为非负整数', 'err'); return; }
+    if (!Number.isInteger(cardDays) || cardDays < 0) { toast('有效期天数需为非负整数（0=长期）', 'err'); return; }
+  }
   try {
     await api('/api/seniority/items', { method: 'POST', body: JSON.stringify(body) });
     toast('商品已保存', 'ok');
@@ -1253,6 +2227,18 @@ async function saveItem() {
 async function delItem(id) {
   if (!confirm('确定删除该商品？')) return;
   try { await api(`/api/seniority/items/${id}`, { method: 'DELETE' }); toast('已删除', 'ok'); renderSeniorityTab($('#admin-content')); } catch (e) { toast(e.message, 'err'); }
+}
+async function restockItem(id) {
+  const it = (state.seniorityItems || []).find((x) => x.id === id);
+  const name = it ? it.name : '#' + id;
+  const target = it ? (it.restock_to || 0) : 0;
+  if (!target) { toast('该商品未设置补货值，请先点「编辑」填写「补货值」', 'err'); return; }
+  if (!confirm(`确认把「${name}」库存补到 ${target}？`)) return;
+  try {
+    const r = await api(`/api/seniority/items/${id}/restock`, { method: 'POST' });
+    toast(`已补货：「${r.name}」当前库存 ${r.stock}`, 'ok');
+    renderSeniorityTab($('#admin-content'));
+  } catch (e) { toast('补货失败：' + e.message, 'err'); }
 }
 async function loadSeniorityAccounts(page) {
   const box = $('#sen-accounts');
@@ -1335,6 +2321,11 @@ async function init() {
     if (me.loggedIn) {
       state.me = me;
       state.view = 'admin';
+      try {
+        state.seniorityAccess = await api('/api/seniority/access');
+      } catch {
+        state.seniorityAccess = null;
+      }
     }
   } catch {
     state.me = null;
@@ -1350,6 +2341,13 @@ Object.assign(window, {
   openAddModal, addItemRow, onItemTypeChange, removeItemRow, submitAdd, submitEnd, openRevokeModal, submitRevoke, delRecord,
   submitAddMod, removeMod, loadAudit, moreAudit, saveSettings, logout,
   saveSeniorityConfig, editPrize, savePrize, delPrize, editItem, saveItem, delItem,
+  togglePrizeAdvanced, onPrizeWeightInput, resetPrizeWeights, savePrizeWeights,
+  advanceStock, updateStockPreview, saveStockFee, rollbackStock, saveStockShortConfig, saveStockBetConfig,
+  restockItem,
+  loadActivities, saveActivity, settleActivity, deleteActivity,
+  loadTasks, saveTaskForm, toggleTask, deleteTaskRow,
+  loadPushes, confirmPush, rejectPush,
+  loadSeniorityPerms, onSeniorityModChange, saveSeniorityPerms,
   loadSeniorityAccounts, viewSeniorityLedger, loadSeniorityPending, retrySeniorityPending,
   testGrantToUser, searchGrantUsers, pickGrantUser,
 });

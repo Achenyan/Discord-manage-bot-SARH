@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>股票走势 · Discord 综合管理</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23d0c782'/%3E%3Cpath d='M16 5l9 3v7c0 6-4 10-9 12-5-2-9-6-9-12V8z' fill='%23faf8ec'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/gupiao/gupiao.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-name">Discord 综合管理</span>
+      <a class="brand-link" href="/gupiao/">股票</a>
+      <a class="brand-link" href="/">处罚公示</a>
+    </div>
+    <div class="header-right"><a class="btn" href="/api/auth/login">管理员登录</a></div>
+  </header>
+
+  <main class="app">
+    <h1 class="page-title">股票</h1>
+    <p class="page-sub">价值单位：资历 · 每 30 秒自动刷新</p>
+
+    <div class="gp-ticker" id="gp-ticker" aria-label="新闻滚动条">
+      <div class="gp-ticker-track" id="gp-ticker-track"></div>
+    </div>
+
+    <div class="stock-chart-box" id="gp-chart"><div class="gp-loading">加载中…</div></div>
+
+    <div class="gp-stats">
+      <div class="gp-stat"><span class="gp-stat-label">当前价格</span><b id="gp-price">-</b></div>
+      <div class="gp-stat"><span class="gp-stat-label">手续费</span><b id="gp-fee">-</b></div>
+    </div>
+    <div class="form-hint" id="gp-hint"></div>
+  </main>
+
+  <script src="/gupiao/gupiao.js"></script>
+</body>
+</html>

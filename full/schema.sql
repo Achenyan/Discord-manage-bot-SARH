@@ -184,6 +184,17 @@ CREATE TABLE IF NOT EXISTS seniority_config (
   activity_blessing    TEXT NOT NULL DEFAULT '',
   activity_start       INTEGER,
   activity_end         INTEGER,
+  notice_announcement  TEXT NOT NULL DEFAULT '',
+  wardrobe_priv_role_id TEXT NOT NULL DEFAULT '',
+  wardrobe_free_role_ids TEXT NOT NULL DEFAULT '',
+  seniority_access     TEXT NOT NULL DEFAULT 'OWNER',
+  red_packet_enabled   INTEGER NOT NULL DEFAULT 1,
+  red_packet_daily_limit INTEGER NOT NULL DEFAULT 3,
+  red_packet_max_count INTEGER NOT NULL DEFAULT 99,
+  red_packet_max_amount INTEGER NOT NULL DEFAULT 1000,
+  red_packet_default_remarks TEXT NOT NULL DEFAULT '来取我资历|是兄弟就来领我',
+  red_packet_lucky_role_id TEXT NOT NULL DEFAULT '',
+  red_packet_lucky_duration_minutes INTEGER NOT NULL DEFAULT 0,
   updated_at           TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -212,8 +223,32 @@ CREATE TABLE IF NOT EXISTS seniority_shop_items (
   stock            INTEGER,
   announce         INTEGER NOT NULL DEFAULT 0,
   enabled          INTEGER NOT NULL DEFAULT 1,
+  sort_order       INTEGER NOT NULL DEFAULT 0,
+  item_type        TEXT NOT NULL DEFAULT 'ROLE',
+  daily_income     INTEGER NOT NULL DEFAULT 0,
+  settle_text      TEXT NOT NULL DEFAULT '',
+  card_days        INTEGER NOT NULL DEFAULT 0,
+  restock_to       INTEGER NOT NULL DEFAULT 0,
   created_at       TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE INDEX IF NOT EXISTS idx_seniority_shop_items_guild_sort ON seniority_shop_items(guild_id, sort_order, id);
+
+-- 延迟收益卡台账（购买后按自然日累计收益，签到时结算）
+CREATE TABLE IF NOT EXISTS seniority_income_cards (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id          TEXT NOT NULL,
+  user_id           TEXT NOT NULL,
+  item_id           INTEGER NOT NULL,
+  item_name         TEXT NOT NULL,
+  daily_income      INTEGER NOT NULL,
+  settle_text       TEXT NOT NULL DEFAULT '',
+  start_date        TEXT NOT NULL,
+  end_date          TEXT,
+  last_settled_date TEXT NOT NULL,
+  status            TEXT NOT NULL DEFAULT 'ACTIVE',
+  created_at        TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_income_cards_user ON seniority_income_cards(guild_id, user_id, status, id);
 
 -- 已发身份组台账（同名叠加时长与到期自动移除）
 CREATE TABLE IF NOT EXISTS seniority_grants (
@@ -255,3 +290,219 @@ CREATE TABLE IF NOT EXISTS seniority_pending_grants (
   resolved_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_seniority_pending_status ON seniority_pending_grants(guild_id, status, id DESC);
+
+-- 资历限时活动（模式 BLACKEST=比比谁更黑：活动期内抽到目标身份组累计时长最多者获奖）
+CREATE TABLE IF NOT EXISTS seniority_activities (
+  id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id                TEXT NOT NULL,
+  mode                    TEXT NOT NULL DEFAULT 'BLACKEST',
+  title                   TEXT NOT NULL DEFAULT '',
+  target_role_id          TEXT NOT NULL,
+  reward_role_id          TEXT NOT NULL,
+  reward_duration_minutes INTEGER,
+  start_at                INTEGER NOT NULL,
+  end_at                  INTEGER NOT NULL,
+  status                  TEXT NOT NULL DEFAULT 'ACTIVE',
+  winner_user_id          TEXT,
+  winner_minutes          INTEGER,
+  settled_at              TEXT,
+  created_at              TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_activities_due ON seniority_activities(status, end_at);
+
+-- 活动参与统计（累计抽到目标身份组的时长，分钟）
+CREATE TABLE IF NOT EXISTS seniority_activity_entries (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id      TEXT NOT NULL,
+  activity_id   INTEGER NOT NULL,
+  user_id       TEXT NOT NULL,
+  total_minutes INTEGER NOT NULL DEFAULT 0,
+  updated_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (activity_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_activity_entries ON seniority_activity_entries(activity_id, total_minutes DESC);
+
+-- 荣誉柜（获得身份组先入柜，用户手动穿戴；同时只穿一个）
+CREATE TABLE IF NOT EXISTS seniority_wardrobe (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id         TEXT NOT NULL,
+  user_id          TEXT NOT NULL,
+  role_id          TEXT NOT NULL,
+  item_name        TEXT NOT NULL DEFAULT '',
+  source           TEXT NOT NULL,
+  duration_minutes INTEGER,
+  expires_at       TEXT,
+  status           TEXT NOT NULL DEFAULT 'OWNED',
+  created_at       TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at       TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_wardrobe_user ON seniority_wardrobe(guild_id, user_id, status, id);
+CREATE INDEX IF NOT EXISTS idx_wardrobe_due ON seniority_wardrobe(status, expires_at);
+
+-- 资历任务（当前仅：日榜前 N 名 → 帖子作者得资历）
+CREATE TABLE IF NOT EXISTS seniority_tasks (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id   TEXT NOT NULL,
+  kind       TEXT NOT NULL DEFAULT 'DAILY_TOP',
+  title      TEXT NOT NULL DEFAULT '',
+  top_n      INTEGER NOT NULL DEFAULT 3,
+  reward     INTEGER NOT NULL DEFAULT 10,
+  enabled    INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_guild ON seniority_tasks(guild_id, enabled);
+CREATE TABLE IF NOT EXISTS seniority_task_awards (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id   TEXT NOT NULL,
+  task_id    INTEGER NOT NULL,
+  user_id    TEXT NOT NULL,
+  day        TEXT NOT NULL,
+  rank       INTEGER,
+  thread_id  TEXT,
+  reward     INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (task_id, user_id, day)
+);
+CREATE INDEX IF NOT EXISTS idx_task_awards_day ON seniority_task_awards(guild_id, day);
+CREATE TABLE IF NOT EXISTS seniority_task_batches (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id   TEXT NOT NULL,
+  day        TEXT NOT NULL,
+  period     TEXT NOT NULL DEFAULT 'day',
+  count      INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_task_batches_day ON seniority_task_batches(guild_id, day);
+
+-- 热度推送记录（手动推送先记为待确认，确认后才结算）
+CREATE TABLE IF NOT EXISTS seniority_heat_pushes (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id     TEXT NOT NULL,
+  day          TEXT NOT NULL,
+  period       TEXT NOT NULL DEFAULT 'day',
+  manual       INTEGER NOT NULL DEFAULT 0,
+  requested_by TEXT NOT NULL DEFAULT '',
+  entries      TEXT NOT NULL,
+  status       TEXT NOT NULL DEFAULT 'PENDING',
+  awarded      INTEGER NOT NULL DEFAULT 0,
+  decided_by   TEXT NOT NULL DEFAULT '',
+  decided_at   TEXT,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_heat_pushes_status ON seniority_heat_pushes(guild_id, status, id DESC);
+
+-- 资历板块逐人权限（逗号分隔：view,test,shop；未列出 = 无权限）
+CREATE TABLE IF NOT EXISTS seniority_moderator_perms (
+  guild_id   TEXT NOT NULL,
+  discord_id TEXT NOT NULL,
+  perms      TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (guild_id, discord_id)
+);
+
+-- 股票走势点（seq 0 = 地平线基准 10）
+CREATE TABLE IF NOT EXISTS stock_points (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id   TEXT NOT NULL,
+  seq        INTEGER NOT NULL,
+  value      REAL    NOT NULL,
+  delta      REAL    NOT NULL DEFAULT 0,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (guild_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_stock_points ON stock_points(guild_id, seq);
+
+-- 股票配置（手续费比例，单位百分比）
+CREATE TABLE IF NOT EXISTS stock_config (
+  guild_id    TEXT PRIMARY KEY,
+  fee_percent INTEGER NOT NULL DEFAULT 5,
+  short_margin_percent INTEGER NOT NULL DEFAULT 100,
+  short_fee_lt3 INTEGER NOT NULL DEFAULT 10,
+  short_fee_3_10 INTEGER NOT NULL DEFAULT 7,
+  short_fee_gt10 INTEGER NOT NULL DEFAULT 5,
+  bet_settle_moves INTEGER NOT NULL DEFAULT 3,
+  bet_payout_multiplier INTEGER NOT NULL DEFAULT 2,
+  bet_min INTEGER NOT NULL DEFAULT 10,
+  bet_max INTEGER NOT NULL DEFAULT 1000,
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 股票空头仓位（保证金模式）
+CREATE TABLE IF NOT EXISTS stock_shorts (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id         TEXT NOT NULL,
+  user_id          TEXT NOT NULL,
+  quantity         INTEGER NOT NULL,
+  open_price       REAL NOT NULL,
+  margin_remaining REAL NOT NULL,
+  status           TEXT NOT NULL DEFAULT 'OPEN',
+  opened_at        TEXT NOT NULL DEFAULT (datetime('now')),
+  closed_at        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_stock_shorts ON stock_shorts(guild_id, user_id, status);
+
+-- 股票观望下注（对做空者下注）
+CREATE TABLE IF NOT EXISTS stock_bets (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id    TEXT NOT NULL,
+  bettor_id   TEXT NOT NULL,
+  target_id   TEXT NOT NULL,
+  amount      INTEGER NOT NULL,
+  created_seq INTEGER NOT NULL,
+  settle_seq  INTEGER NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'OPEN',
+  payout      INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  settled_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_stock_bets_target ON stock_bets(guild_id, target_id, status);
+CREATE INDEX IF NOT EXISTS idx_stock_bets_bettor ON stock_bets(guild_id, bettor_id, status);
+-- 股票新闻（kind: TREND=走势涨跌 / FEE=手续费调整）
+CREATE TABLE IF NOT EXISTS stock_news (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id   TEXT NOT NULL,
+  kind       TEXT NOT NULL DEFAULT 'TREND',
+  delta      REAL,
+  fee_before INTEGER,
+  fee_after  INTEGER,
+  content    TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_stock_news ON stock_news(guild_id, id DESC);
+
+-- 资历证券持仓（股票建仓/结算）
+CREATE TABLE IF NOT EXISTS stock_holdings (
+  guild_id   TEXT NOT NULL,
+  user_id    TEXT NOT NULL,
+  quantity   INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (guild_id, user_id)
+);
+
+-- 红包（拼手气）
+CREATE TABLE IF NOT EXISTS seniority_red_packets (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id         TEXT NOT NULL,
+  sender_id        TEXT NOT NULL,
+  sender_name      TEXT NOT NULL DEFAULT '',
+  remark           TEXT NOT NULL DEFAULT '',
+  total_count      INTEGER NOT NULL,
+  total_amount     INTEGER NOT NULL,
+  remaining_count  INTEGER NOT NULL,
+  remaining_amount INTEGER NOT NULL,
+  status           TEXT NOT NULL DEFAULT 'OPEN',
+  day              TEXT NOT NULL,
+  message_id       TEXT,
+  channel_id       TEXT,
+  created_at       TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_rp_day ON seniority_red_packets(guild_id, sender_id, day);
+CREATE TABLE IF NOT EXISTS seniority_red_packet_claims (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  packet_id  INTEGER NOT NULL,
+  user_id    TEXT NOT NULL,
+  amount     INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (packet_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_rp_claims ON seniority_red_packet_claims(packet_id);

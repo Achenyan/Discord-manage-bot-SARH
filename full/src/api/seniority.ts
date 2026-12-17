@@ -28,6 +28,7 @@ import {
 } from '../seniority';
 import { listTasks, saveTask, deleteTask, listHeatPushes, confirmHeatPush, rejectHeatPush } from '../tasks';
 import type { Env } from '../types';
+import { listProps, getPropById } from '../props';
 
 const ID_RE = /^\d{6,25}$/;
 
@@ -44,7 +45,7 @@ async function requireAdmin(request: Request, env: Env) {
 }
 
 /** 资历板块逐人权限：owner 恒可；管理员需被勾选对应权限 */
-async function requireSeniorityPerm(request: Request, env: Env, perm: SeniorityPerm) {
+export async function requireSeniorityPerm(request: Request, env: Env, perm: SeniorityPerm) {
   const s = await getSession(request, env);
   if (!s.ok) return { ok: false as const, res: jsonError(s.reason === 'unauthorized' ? 403 : 401, s.reason === 'unauthorized' ? '无管理权限' : '未登录') };
   if (s.moderator.role === 'owner') return { ok: true as const, mod: s.moderator, canEdit: true, perms: [...SENIORITY_PERMS] as string[] };
@@ -75,13 +76,15 @@ export async function handleGetConfig(request: Request, env: Env): Promise<Respo
   if (!g.ok) return g.res;
   const gid = guildId(env);
   if (!gid) return jsonError(400, '未配置 GUILD_ID');
-  const [config, prizes, items, modRow] = await Promise.all([
+  const [config, prizes, jishiPrizes, items, modRow, props] = await Promise.all([
     getSeniorityConfig(env.DB, gid),
     listPrizes(env.DB, gid),
+    listPrizes(env.DB, gid, false, 'JISHI'),
     listShopItems(env.DB, gid),
     env.DB.prepare('SELECT COUNT(*) AS n FROM moderators').first<{ n: number }>(),
+    listProps(env.DB, gid).catch(() => []),
   ]);
-  return json({ config, prizes, items, test_recipient_count: modRow?.n ?? 0 });
+  return json({ config, prizes, jishi_prizes: jishiPrizes, items, props, test_recipient_count: modRow?.n ?? 0 });
 }
 
 /** PUT /api/seniority/config */
@@ -176,6 +179,14 @@ export async function handleSaveConfig(request: Request, env: Env): Promise<Resp
   if (luckyRole && !ID_RE.test(luckyRole)) return jsonError(400, '手气王身份组 ID 格式不正确');
   const luckyMinutes = b.red_packet_lucky_duration_minutes === undefined ? current.red_packet_lucky_duration_minutes : numOrNull(b.red_packet_lucky_duration_minutes) ?? 0;
   if (!Number.isInteger(luckyMinutes) || luckyMinutes < 0 || luckyMinutes > 525600) return jsonError(400, '手气王时长须为 0-525600 的整数（分钟）');
+  // 红包鸡屎位：身份组 + 时长（身份组留空 = 不能塞鸡屎）
+  const jishiRole = (b.rp_jishi_role_id === undefined ? current.rp_jishi_role_id : String(b.rp_jishi_role_id ?? '')).trim();
+  if (jishiRole && !ID_RE.test(jishiRole)) return jsonError(400, '红包鸡屎身份组 ID 格式不正确');
+  const jishiMinutes = b.rp_jishi_duration_minutes === undefined ? current.rp_jishi_duration_minutes : numOrNull(b.rp_jishi_duration_minutes) ?? 0;
+  if (!Number.isInteger(jishiMinutes) || jishiMinutes < 0 || jishiMinutes > 525600) return jsonError(400, '红包鸡屎身份组时长须为 0-525600 的整数（分钟）');
+  // 红包鸡屎位奖励斤数（默认 0.5；0 = 只给身份组不给鸡屎）
+  const jishiReward = b.rp_jishi_reward === undefined ? current.rp_jishi_reward : numOrNull(b.rp_jishi_reward) ?? 0.5;
+  if (!Number.isFinite(jishiReward) || jishiReward < 0 || jishiReward > 100) return jsonError(400, '红包鸡屎奖励须为 0-100 斤');
 
   await setSeniorityConfig(env.DB, {
     guild_id: gid,
@@ -202,6 +213,9 @@ export async function handleSaveConfig(request: Request, env: Env): Promise<Resp
     red_packet_default_remarks: rpRemarks,
     red_packet_lucky_role_id: luckyRole,
     red_packet_lucky_duration_minutes: luckyMinutes,
+    rp_jishi_role_id: jishiRole,
+    rp_jishi_duration_minutes: jishiMinutes,
+    rp_jishi_reward: Math.round(jishiReward * 100) / 100,
   });
   if (newTestMode !== current.test_mode) {
     await addAudit(env.DB, {
@@ -260,14 +274,35 @@ export async function handleSavePrize(request: Request, env: Env): Promise<Respo
   if (roleId && !ID_RE.test(roleId)) return jsonError(400, '奖励身份组 ID 格式不正确（留空表示未中奖）');
   if (weight === null || weight < 0) return jsonError(400, '权重必须为非负整数');
   if (duration !== null && duration <= 0) return jsonError(400, '时长必须为正整数（分钟）或留空表示永久');
+  const pool = String(b.pool ?? 'ZILI').toUpperCase() === 'JISHI' ? 'JISHI' : 'ZILI';
+  // 抽中该奖品额外给多少斤鸡屎（0 = 不给）
+  const jishiAmount = b.jishi_amount === undefined || b.jishi_amount === null || String(b.jishi_amount).trim() === '' ? 0 : Number(b.jishi_amount);
+  if (!Number.isFinite(jishiAmount) || jishiAmount < 0 || jishiAmount > 1000) return jsonError(400, '鸡屎数量须为 0-1000 斤');
+
+  // 奖品类别：ROLE=奖励身份组（默认）/ PROP=道具
+  const prizeType: 'ROLE' | 'PROP' = b.prize_type === 'PROP' ? 'PROP' : 'ROLE';
+  let propId = 0;
+  let propQuantity = 1;
+  if (prizeType === 'PROP') {
+    const pid = numOrNull(b.prop_id);
+    const qty = numOrNull(b.prop_quantity) ?? 1;
+    if (!pid || pid <= 0) return jsonError(400, '道具奖品必须选择道具');
+    if (!Number.isInteger(qty) || qty < 1 || qty > 1000000) return jsonError(400, '道具数量须为 1-1000000 的整数');
+    const prop = await getPropById(env.DB, gid, pid);
+    if (!prop) return jsonError(400, '所选道具不存在');
+    propId = pid;
+    propQuantity = qty;
+  }
+  const roleIdForSave: string | null = prizeType === 'PROP' ? null : roleId;
+  const durationForSave = prizeType === 'PROP' ? null : duration;
 
   if (id) {
-    await env.DB.prepare('UPDATE seniority_lottery_prizes SET name=?, role_id=?, weight=?, duration_minutes=?, announce=?, enabled=? WHERE id=? AND guild_id=?')
-      .bind(name, roleId, weight, duration, announce, enabled, id, gid)
+    await env.DB.prepare('UPDATE seniority_lottery_prizes SET name=?, role_id=?, weight=?, duration_minutes=?, announce=?, enabled=?, jishi_amount=?, pool=?, prize_type=?, prop_id=?, prop_quantity=? WHERE id=? AND guild_id=?')
+      .bind(name, roleIdForSave, weight, durationForSave, announce, enabled, Math.round(jishiAmount * 100) / 100, pool, prizeType, propId, propQuantity, id, gid)
       .run();
   } else {
-    await env.DB.prepare('INSERT INTO seniority_lottery_prizes (guild_id, name, role_id, weight, duration_minutes, announce, enabled) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(gid, name, roleId, weight, duration, announce, enabled)
+    await env.DB.prepare('INSERT INTO seniority_lottery_prizes (guild_id, name, role_id, weight, duration_minutes, announce, enabled, jishi_amount, pool, prize_type, prop_id, prop_quantity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(gid, name, roleIdForSave, weight, durationForSave, announce, enabled, Math.round(jishiAmount * 100) / 100, pool, prizeType, propId, propQuantity)
       .run();
   }
   return json({ ok: true });
@@ -293,6 +328,7 @@ export async function handleSavePrizeWeights(request: Request, env: Env): Promis
   } catch {
     return jsonError(400, '请求体格式错误');
   }
+  const pool = String(b.pool ?? 'ZILI').toUpperCase() === 'JISHI' ? 'JISHI' : 'ZILI';
   const list = Array.isArray(b.weights) ? b.weights : null;
   if (!list || !list.length) return jsonError(400, 'weights 不能为空');
   if (list.length > 100) return jsonError(400, '一次最多保存 100 个奖品');
@@ -315,7 +351,7 @@ export async function handleSavePrizeWeights(request: Request, env: Env): Promis
     action: 'LOTTERY_WEIGHT_BATCH',
     detail: `批量调整 ${stmts.length} 个抽奖奖品权重`,
   });
-  const prizes = await listPrizes(env.DB, gid);
+  const prizes = await listPrizes(env.DB, gid, false, pool);
   return json({ ok: true, prizes });
 }
 
@@ -333,7 +369,7 @@ export async function handleSaveItem(request: Request, env: Env): Promise<Respon
   const id = numOrNull(b.id);
   const name = String(b.name ?? '').trim();
   const price = numOrNull(b.price);
-  const itemType = b.item_type === 'INCOME_CARD' ? 'INCOME_CARD' : 'ROLE';
+  const itemType = b.item_type === 'INCOME_CARD' ? 'INCOME_CARD' : b.item_type === 'PROP' ? 'PROP' : 'ROLE';
   let roleId = String(b.role_id ?? '').trim();
   const duration = numOrNull(b.duration_minutes);
   const perUserLimit = numOrNull(b.per_user_limit);
@@ -342,30 +378,51 @@ export async function handleSaveItem(request: Request, env: Env): Promise<Respon
   const settleText = String(b.settle_text ?? '').trim();
   const cardDays = numOrNull(b.card_days) ?? 0;
   const restockTo = numOrNull(b.restock_to) ?? 0;
+  const limitResetHours = numOrNull(b.limit_reset_hours) ?? 0;
   const announce = b.announce ? 1 : 0;
   const enabled = b.enabled === undefined ? 1 : b.enabled ? 1 : 0;
-  if (!name || name.length > 40) return jsonError(400, '商品名称必填且不超过 40 字');
-  if (price === null || price < 0) return jsonError(400, '价格必须为非负整数');
+  // 商品名称放宽字数上限：允许带自定义表情标签（<:名字:ID> / <a:名字:ID>，一个标签本身就占 20+ 字符）
+  if (!name || name.length > 200) return jsonError(400, '商品名称必填（最多 200 字符，可含 <:名字:ID> 自定义表情）');
+  if (price === null || price < 0) return jsonError(400, '资历价格必须为非负整数（只收鸡屎就填 0）');
   if (itemType === 'ROLE') {
     if (!ID_RE.test(roleId)) return jsonError(400, '奖励身份组 ID 格式不正确');
   } else {
-    roleId = ''; // 延迟收益卡不发放身份组（列 NOT NULL，存空串）
+    roleId = ''; // 延迟收益卡 / 道具商品不发放身份组（列 NOT NULL，存空串）
+  }
+  // 道具商品：必须选择一个已存在的道具 + 正整数数量
+  let propId = 0;
+  let propQuantity = 1;
+  if (itemType === 'PROP') {
+    const pid = numOrNull(b.prop_id);
+    const qty = numOrNull(b.prop_quantity) ?? 1;
+    if (!pid || pid <= 0) return jsonError(400, '道具商品必须选择道具');
+    if (!Number.isInteger(qty) || qty < 1 || qty > 1000000) return jsonError(400, '道具数量须为 1-1000000 的整数');
+    const prop = await getPropById(env.DB, gid, pid);
+    if (!prop) return jsonError(400, '所选道具不存在');
+    propId = pid;
+    propQuantity = qty;
   }
   if (duration !== null && duration <= 0) return jsonError(400, '时长必须为正整数（分钟）或留空表示永久');
+  // 该商品的鸡屎价格（斤，0 = 不收鸡屎）
+  const jishiPrice = b.jishi_price === undefined || b.jishi_price === null || String(b.jishi_price).trim() === '' ? 0 : Number(b.jishi_price);
+  if (!Number.isFinite(jishiPrice) || jishiPrice < 0 || jishiPrice > 100000) return jsonError(400, '鸡屎价格须为 0-100000 斤');
+  if (price <= 0 && jishiPrice <= 0) return jsonError(400, '资历价格与鸡屎价格不能都为 0（否则等于免费）');
   if (perUserLimit !== null && perUserLimit < 0) return jsonError(400, '每人限购必须为非负整数或留空');
   if (stock !== null && stock < 0) return jsonError(400, '库存必须为非负整数或留空');
   if (!Number.isInteger(dailyIncome) || dailyIncome < 0) return jsonError(400, '每日收益必须为非负整数');
   if (!Number.isInteger(cardDays) || cardDays < 0) return jsonError(400, '有效期天数必须为非负整数（0=长期）');
   if (settleText.length > 300) return jsonError(400, '结算文案不超过 300 字');
   if (!Number.isInteger(restockTo) || restockTo < 0) return jsonError(400, '补货值必须为非负整数（0=未设置）');
+  if (!Number.isInteger(limitResetHours) || limitResetHours < 0 || limitResetHours > 8760) return jsonError(400, '限购刷新时间须为 0-8760 的整数（小时，0=终身）');
 
+  const durationForSave = itemType === "ROLE" ? duration : null;
   if (id) {
-    await env.DB.prepare('UPDATE seniority_shop_items SET name=?, price=?, role_id=?, duration_minutes=?, per_user_limit=?, stock=?, announce=?, enabled=?, item_type=?, daily_income=?, settle_text=?, card_days=?, restock_to=? WHERE id=? AND guild_id=?')
-      .bind(name, price, roleId, duration, perUserLimit, stock, announce, enabled, itemType, dailyIncome, settleText, cardDays, restockTo, id, gid)
+    await env.DB.prepare("UPDATE seniority_shop_items SET name=?, price=?, jishi_price=?, role_id=?, duration_minutes=?, per_user_limit=?, stock=?, announce=?, enabled=?, item_type=?, daily_income=?, settle_text=?, card_days=?, restock_to=?, limit_reset_hours=?, prop_id=?, prop_quantity=? WHERE id=? AND guild_id=? AND shop_key='seniority'")
+      .bind(name, price, Math.round(jishiPrice * 100) / 100, roleId, durationForSave, perUserLimit, stock, announce, enabled, itemType, dailyIncome, settleText, cardDays, restockTo, limitResetHours, propId, propQuantity, id, gid)
       .run();
   } else {
-    await env.DB.prepare('INSERT INTO seniority_shop_items (guild_id, name, price, role_id, duration_minutes, per_user_limit, stock, announce, enabled, sort_order, item_type, daily_income, settle_text, card_days, restock_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM seniority_shop_items WHERE guild_id = ?), ?, ?, ?, ?, ?)')
-      .bind(gid, name, price, roleId, duration, perUserLimit, stock, announce, enabled, gid, itemType, dailyIncome, settleText, cardDays, restockTo)
+    await env.DB.prepare('INSERT INTO seniority_shop_items (guild_id, name, price, jishi_price, role_id, duration_minutes, per_user_limit, stock, announce, enabled, sort_order, item_type, daily_income, settle_text, card_days, restock_to, limit_reset_hours, prop_id, prop_quantity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM seniority_shop_items WHERE guild_id = ?), ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(gid, name, price, Math.round(jishiPrice * 100) / 100, roleId, durationForSave, perUserLimit, stock, announce, enabled, gid, itemType, dailyIncome, settleText, cardDays, restockTo, limitResetHours, propId, propQuantity)
       .run();
   }
   return json({ ok: true });
@@ -375,7 +432,7 @@ export async function handleSaveItem(request: Request, env: Env): Promise<Respon
 export async function handleDeleteItem(request: Request, env: Env, id: number): Promise<Response> {
   const g = await requireSeniorityPerm(request, env, 'shop');
   if (!g.ok) return g.res;
-  await env.DB.prepare('DELETE FROM seniority_shop_items WHERE id=? AND guild_id=?').bind(id, guildId(env)).run();
+  await env.DB.prepare("DELETE FROM seniority_shop_items WHERE id=? AND guild_id=? AND shop_key='seniority'").bind(id, guildId(env)).run();
   return json({ ok: true });
 }
 
@@ -386,12 +443,12 @@ export async function handleRestockItem(request: Request, env: Env, id: number):
   const gid = guildId(env);
   if (!gid) return jsonError(400, '未配置 GUILD_ID');
   const item = await env.DB
-    .prepare('SELECT id, name, restock_to FROM seniority_shop_items WHERE id = ? AND guild_id = ?')
+    .prepare("SELECT id, name, restock_to FROM seniority_shop_items WHERE id = ? AND guild_id = ? AND shop_key='seniority'")
     .bind(id, gid)
     .first<{ id: number; name: string; restock_to: number }>();
   if (!item) return jsonError(404, '商品不存在');
   if (!item.restock_to || item.restock_to <= 0) return jsonError(400, '该商品未设置补货值，请先编辑商品填写「补货值」');
-  await env.DB.prepare('UPDATE seniority_shop_items SET stock = ? WHERE id = ? AND guild_id = ?').bind(item.restock_to, id, gid).run();
+  await env.DB.prepare("UPDATE seniority_shop_items SET stock = ? WHERE id = ? AND guild_id = ? AND shop_key='seniority'").bind(item.restock_to, id, gid).run();
   await addAudit(env.DB, {
     actor_id: g.mod.discord_id,
     actor_name: g.mod.username,
@@ -503,8 +560,10 @@ export async function handleTestGrant(request: Request, env: Env): Promise<Respo
     const roles = await getMemberRoles(env.BOT_TOKEN, env.GUILD_ID, targetUserId);
     if (roles === null) return jsonError(400, '目标用户不在当前服务器或无法确认');
   }
+  const currencyRaw = String(b.currency ?? 'ZILI').trim().toUpperCase();
+  const currency = currencyRaw === 'JISHI' ? 'JISHI' : 'ZILI';
   try {
-    const r = await testGrantToUser(env, gid, targetUserId, rawAmount, { discord_id: g.mod.discord_id, username: g.mod.username });
+    const r = await testGrantToUser(env, gid, targetUserId, rawAmount, { discord_id: g.mod.discord_id, username: g.mod.username }, currency);
     return json({ ok: true, ...r });
   } catch (e) {
     return jsonError(400, e instanceof Error ? e.message : String(e));

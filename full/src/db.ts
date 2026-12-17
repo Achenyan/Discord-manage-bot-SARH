@@ -479,9 +479,21 @@ export interface BotConfig {
   appeal_role_id: string;
   /** 留档频道 ID：处罚公示消息统一发送到此频道（不填则发到指令所在频道） */
   archive_channel_id: string;
+  /** 答疑区版主身份组 ID：可用 /处罚，但仅限 禁言 / 拔除身份组 / 警告 */
+  qa_role_id: string;
+  /** 「关闭股市」身份组 ID：/关闭股市 成功后直发（配合 Discord 整合里限制该身份组不能用指令） */
+  stock_close_role_id: string;
+  /** 建仓/结算限速带：时段（分钟，1-1440） */
+  stock_trade_rate_window: string;
+  /** 建仓/结算限速带：时段内最多次数（0 = 关闭限速） */
+  stock_trade_rate_limit: string;
+  /** 屎盆子道具的「指定头衔」身份组 ID（生效期间不可脱下，10 分钟自动移除） */
+  bad_title_role_id: string;
+  /** 牛奶碗道具的「指定头衔」身份组 ID（同屎盆子机制，另一套头衔） */
+  milk_title_role_id: string;
 }
 
-const BOT_CONFIG_KEYS: (keyof BotConfig)[] = ['admin_role_id', 'mod_role_id', 'unrole_role_id', 'unrole_role_id2', 'violator_role_id', 'appeal_channel_id', 'appeal_role_id', 'archive_channel_id'];
+const BOT_CONFIG_KEYS: (keyof BotConfig)[] = ['admin_role_id', 'mod_role_id', 'unrole_role_id', 'unrole_role_id2', 'violator_role_id', 'appeal_channel_id', 'appeal_role_id', 'archive_channel_id', 'qa_role_id', 'stock_close_role_id', 'stock_trade_rate_window', 'stock_trade_rate_limit', 'bad_title_role_id', 'milk_title_role_id'];
 
 export async function getBotConfig(db: D1Database): Promise<BotConfig> {
   const rows = await db.prepare('SELECT key, value FROM bot_config').all<{ key: string; value: string }>();
@@ -496,6 +508,12 @@ export async function getBotConfig(db: D1Database): Promise<BotConfig> {
     appeal_channel_id: map.appeal_channel_id ?? '',
     appeal_role_id: map.appeal_role_id ?? '',
     archive_channel_id: map.archive_channel_id ?? '',
+    qa_role_id: map.qa_role_id ?? '',
+    stock_close_role_id: map.stock_close_role_id ?? '',
+    stock_trade_rate_window: map.stock_trade_rate_window || '10',
+    stock_trade_rate_limit: map.stock_trade_rate_limit || '6',
+    bad_title_role_id: map.bad_title_role_id ?? '',
+    milk_title_role_id: map.milk_title_role_id ?? '',
   };
 }
 

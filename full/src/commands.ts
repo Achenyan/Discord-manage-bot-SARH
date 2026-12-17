@@ -50,12 +50,13 @@ export const CHECKIN_COMMAND = {
   options: [],
 };
 
-/** /抽奖 指令定义（可选抽奖次数 1-100，默认 1） */
+/** /抽奖 指令定义（消耗可选资历/鸡屎；鸡屎每抽 1 斤；可选抽奖次数 1-100，默认 1） */
 export const LOTTERY_COMMAND = {
   name: '抽奖',
-  description: '消耗资历抽取奖励身份组（可选抽奖次数 1-100）',
+  description: '抽取奖励：资历抽或鸡屎抽（鸡屎每抽 1 斤），可选抽奖次数 1-100',
   options: [
-    { name: 'count', description: '抽奖次数（1-100，不填默认为 1）', type: 4, required: false, min_value: 1, max_value: 100 },
+    { name: '消耗', description: '用资历抽（默认）还是用鸡屎抽（每抽 1 斤）', type: 3, required: false, choices: [{ name: '资历', value: '资历' }, { name: '鸡屎', value: '鸡屎' }] },
+    { name: '数量', description: '抽奖次数（1-100，不填默认为 1）', type: 4, required: false, min_value: 1, max_value: 100 },
   ],
 };
 
@@ -66,10 +67,10 @@ export const SHOP_COMMAND = {
   options: [],
 };
 
-/** /资历 指令定义 */
+/** /我的资产 指令定义（资历 + 鸡屎 + 最近明细） */
 export const BALANCE_COMMAND = {
-  name: '资历',
-  description: '查询自己的资历余额与最近明细',
+  name: '我的资产',
+  description: '查看自己的资历与鸡屎余额、最近明细',
   options: [],
 };
 
@@ -92,17 +93,60 @@ export const RED_PACKET_COMMAND = {
   name: '发红包',
   description: '发一个拼手气红包（所有人可见）',
   options: [
-    { type: 4, name: 'count', description: '红包个数（1-99）', required: true, min_value: 1, max_value: 99 },
+    { type: 4, name: 'count', description: '红包个数（1-99，服务器所有者不受限制）', required: true, min_value: 1, max_value: 999 },
     { type: 4, name: 'amount', description: '红包总金额（资历，1-1000）', required: true, min_value: 1, max_value: 1000 },
     { type: 3, name: 'remark', description: '红包备注（留空自动填充）', required: false, max_length: 50 },
+    { type: 3, name: '塞鸡屎', description: '是否往红包里塞 1 斤鸡屎（中奖者不得资历，改拿鸡屎 + 限时身份组）', required: false, choices: [{ name: '是', value: '是' }, { name: '否', value: '否' }] },
   ],
 };
 
-/** /股票信息 指令定义（查看股票详情摘要） */
+/** /历史新闻 指令定义（分页查看股票新闻历史） */
+export const NEWS_HISTORY_COMMAND = {
+  name: '历史新闻',
+  description: '查看最近的股票新闻历史（每页 10 条）',
+  options: [],
+};
+
+/** /我的持仓 指令定义（查看自己全部持仓与购入价，并快捷算价差） */
+export const MY_HOLDINGS_COMMAND = {
+  name: '我的持仓',
+  description: '查看自己全部持仓及购入价，快捷计算全仓结算盈亏',
+  options: [],
+};
+
+/** /我的道具 指令定义（不带参数=查看持有道具；带参数=使用道具对目标施法） */
+export const MY_PROPS_COMMAND = {
+  name: '我的道具',
+  description: '查看持有道具；选择「道具」与「对象」可直接使用（对象可多个；幻影坦克需另选伪装对象）',
+  options: [
+    { type: 3, name: '道具', description: '选择要使用的道具（输入可搜索已持有的道具）', required: false, autocomplete: true },
+    { type: 3, name: '对象', description: '要施法的成员：可填多个 @提及 或 成员 ID，用空格分隔（最多 20 个）', required: false },
+    { type: 6, name: '伪装对象', description: '仅「幻影坦克」需要且必填：消息会伪装成该成员的昵称和头像（名字后带「（伪装中）」）', required: false },
+  ],
+};
+/** /关闭股市 指令定义（获得限定身份组 + 100 资历） */
+export const CLOSE_STOCK_COMMAND = {
+  name: '关闭股市',
+  description: '关闭股市：获得专属身份组并立刻到账 100 资历',
+  options: [],
+};
+
+/** /股票商店 指令定义（用股票份额兑换商品） */
+export const STOCK_SHOP_COMMAND = {
+  name: '股票商店',
+  description: '用股票份额兑换奖励身份组或鸡屎（仅自己可见）',
+  options: [],
+};
+/** /股票信息 指令定义（查看股票详情摘要，可选附带走势图） */
 export const STOCK_COMMAND = {
   name: '股票信息',
-  description: '查看资历证券行情摘要',
-  options: [],
+  description: '查看资历证券行情摘要（可选附带走势图）',
+  options: [
+    { type: 3, name: 'k线1', description: '附带走势图：选择股票类型（输入即自动匹配）', required: false, autocomplete: true },
+    { type: 3, name: 'k线2', description: '附带走势图：第二张（可留空）', required: false, autocomplete: true },
+    { type: 3, name: 'k线3', description: '附带走势图：第三张（可留空）', required: false, autocomplete: true },
+    { type: 3, name: 'k线4', description: '附带走势图：第四张（可留空）', required: false, autocomplete: true },
+  ],
 };
 
 /** /股票建仓 指令定义（做多买入 / 保证金做空） */
@@ -110,6 +154,7 @@ export const STOCK_BUY_COMMAND = {
   name: '股票建仓',
   description: '按当前价格建仓（做多买入或做空）',
   options: [
+    { type: 3, name: '股票类型', description: '选择要建仓的大盘或板块股（输入即自动匹配）', required: true, autocomplete: true },
     {
       type: 3,
       name: '方向',
@@ -120,7 +165,8 @@ export const STOCK_BUY_COMMAND = {
         { name: '做空', value: '做空' },
       ],
     },
-    { type: 4, name: '数量', description: '建仓数量（证券）', required: true, min_value: 1 },
+    { type: 3, name: '数量', description: '建仓数量；填 all 表示用全部可用资历买入', required: true },
+    { type: 10, name: '杠杆倍率', description: '做空时使用的杠杆倍数（做多忽略）', required: false, min_value: 0.1, max_value: 100 },
   ],
 };
 
@@ -129,6 +175,7 @@ export const STOCK_SELL_COMMAND = {
   name: '股票结算',
   description: '按当前价格结算（做多卖出或做空平仓）',
   options: [
+    { type: 3, name: '股票类型', description: '选择要结算的大盘或板块股（输入即自动匹配）', required: true, autocomplete: true },
     {
       type: 3,
       name: '方向',
@@ -139,7 +186,7 @@ export const STOCK_SELL_COMMAND = {
         { name: '做空', value: '做空' },
       ],
     },
-    { type: 4, name: '数量', description: '结算数量（证券）', required: true, min_value: 1 },
+    { type: 3, name: '数量', description: '结算数量；填 all 表示全部卖出 / 全部平仓', required: true },
   ],
 };
 
@@ -180,8 +227,97 @@ export const STOCK_WATCH_COMMAND = {
       ],
     },
     { type: 3, name: '被下注对象', description: '下注时填做空者的用户 ID 或 @提及', required: false },
+    { type: 3, name: '股票类型', description: '下注时的股票类型：资历证券 或 板块股名称/代码（留空为资历证券）', required: false },
     { type: 4, name: '下注金额', description: '下注金额（资历）', required: false, min_value: 1 },
   ],
+};
+
+/** /快速embed 指令定义：快速发送一个所有人可见的 embed（主题色） */
+export const QUICK_EMBED_COMMAND = {
+  name: '快速embed',
+  description: '快速发送一个所有人可见的 embed（主题色）',
+  options: [
+    { type: 3, name: '标题', description: 'embed 标题（最多 256 字）', required: true, max_length: 256 },
+    { type: 3, name: '正文', description: 'embed 正文内容（最多 4096 字）', required: true, max_length: 4096 },
+    { type: 3, name: '引脚', description: 'embed 底部引脚文字（可选，最多 2048 字）', required: false, max_length: 2048 },
+  ],
+};
+
+/** /这些指令都是什么意思 指令定义（指令目录，每页 4 个，可翻页并查看每个指令的用途与示例） */
+export const COMMAND_HELP_COMMAND = {
+  name: '这些指令都是什么意思',
+  description: '打开指令目录，查看每个指令的用途和使用示例',
+  options: [],
+};
+
+/** /我的农场 指令定义（FS农场：首次使用认领土地） */
+export const MY_FARM_COMMAND = {
+  name: '我的农场',
+  description: '进入你的 FS 农场（首次使用可认领土地；可配置展品）',
+  options: [
+    { type: 3, name: '展品配置', description: '选择要展示的金巨大化雕像（仅列出已拥有的，可撤下当前展品）', required: false, autocomplete: true },
+  ],
+};
+
+/** /更换土地 指令定义（首次1资历、每次×10递增，终身最多成功10次；原有作物及翻地沤肥加成清空） */
+export const FARM_RELAND_COMMAND = {
+  name: '更换土地',
+  description: '更换土地：首次1资历、每次×10递增，终身最多10次；原有作物及沤肥加成清空',
+  options: [],
+};
+
+/** /离线模式 指令定义（开关离线模式；关闭时一次性结算收益） */
+export const FARM_OFFLINE_COMMAND = {
+  name: '离线模式',
+  description: '开启或关闭 FS农场离线模式（开启期间作物暂停生长，关闭时结算离线收益）',
+  options: [],
+};
+
+/** /拜访土地 指令定义（多人交互：拜访已认领土地的服务器成员，帮其作物浇水/除草/施肥） */
+export const VISIT_FARM_COMMAND = {
+  name: '拜访土地',
+  description: '拜访已认领土地的服务器成员，并帮其作物浇水、除草或施肥',
+  options: [
+    { type: 6, name: '对象', description: '要拜访的服务器成员', required: true },
+  ],
+};
+
+/** /供销社 指令定义（FS生产大队供销社农资部：农场商店，仅资历支付） */
+export const FARM_SHOP_COMMAND = {
+  name: '供销社',
+  description: '访问供销社农场商店，或快捷批量购买种子/回收粮食',
+  options: [
+    {
+      type: 3,
+      name: '快捷访问',
+      description: '快捷批量交易：粮食回收或种子（不填则打开商店）',
+      required: false,
+      choices: [
+        { name: '粮食回收', value: '粮食回收' },
+        { name: '种子', value: '种子' },
+      ],
+    },
+    {
+      type: 3,
+      name: '类型',
+      description: '粮食回收：主粮/水果/蔬菜；种子：小麦/西瓜/番茄/白菜',
+      required: false,
+      autocomplete: true,
+    },
+    {
+      type: 3,
+      name: '数量',
+      description: '正整数（种子粒数/回收完整订单数）或 all（自动取最大可成交数）',
+      required: false,
+    },
+  ],
+};
+
+/** /农民之友 指令定义（FS农场种植知识，主题色分页 embed） */
+export const FARMER_FRIEND_COMMAND = {
+  name: '农民之友',
+  description: '查看 FS农场知识（种地基础 / 天气 / 作物介绍 / 多人系统）',
+  options: [],
 };
 
 /** 统一的指令注册清单（Guild 级全量 PUT 使用；勿在此清单外单独注册，否则会被全量覆盖） */
@@ -195,11 +331,24 @@ export const BOT_COMMANDS = [
   NOTICE_COMMAND,
   WARDROBE_COMMAND,
   RED_PACKET_COMMAND,
+  STOCK_SHOP_COMMAND,
+  NEWS_HISTORY_COMMAND,
+  MY_HOLDINGS_COMMAND,
+  MY_PROPS_COMMAND,
+  CLOSE_STOCK_COMMAND,
   STOCK_COMMAND,
   STOCK_BUY_COMMAND,
   STOCK_SELL_COMMAND,
   STOCK_GUIDE_COMMAND,
   STOCK_WATCH_COMMAND,
+  QUICK_EMBED_COMMAND,
+  MY_FARM_COMMAND,
+  FARM_RELAND_COMMAND,
+  FARM_OFFLINE_COMMAND,
+  VISIT_FARM_COMMAND,
+  FARM_SHOP_COMMAND,
+  FARMER_FRIEND_COMMAND,
+  COMMAND_HELP_COMMAND,
 ];
 
 /** GET /api/bot/setup —— 注册 guild 指令并设置交互端点（幂等，可重复调用；PUT 后用回读结果校验） */

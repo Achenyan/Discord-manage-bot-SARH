@@ -1,11 +1,12 @@
 /** 认证：Discord OAuth2 登录 + HMAC 签名会话 Cookie（无状态） */
-import { buildAuthorizeUrl, exchangeCode } from './discord';
+import { buildAuthorizeUrl, exchangeCode, getMemberRoles } from './discord';
 import { countModerators, getModerator, upsertUser, addModerator } from './db';
 import { hasManagePermission } from './guildcheck';
 import type { Env, Moderator, SessionPayload } from './types';
 
 const COOKIE_NAME = 'dsm_session';
 const STATE_COOKIE = 'dsm_oauth_state';
+const NEXT_COOKIE = 'dsm_oauth_next';
 const SESSION_TTL_SEC = 7 * 24 * 3600; // 7 天
 
 function bytesToB64url(bytes: Uint8Array): string {
@@ -109,6 +110,22 @@ export async function getSession(
   return { ok: true, moderator: mod };
 }
 
+/** 只校验 HMAC 会话，不要求是后台管理员；供 FS农场网页版普通成员登录态使用 */
+export async function getAnySession(request: Request, env: Env): Promise<SessionPayload | null> {
+  return await parseSession(request, env);
+}
+
+/** 只允许站内已知登录后跳转目标，避免开放重定向 */
+function safeNext(raw: string | null | undefined): string {
+  const s = String(raw || '').trim();
+  if (s === '/FSfarm' || s === '/FSfarm/') return '/FSfarm/';
+  return '/';
+}
+
+function clearNextCookie(): string {
+  return `${NEXT_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+}
+
 /** 需要 owner 权限 */
 export async function requireOwner(
   request: Request,
@@ -139,7 +156,13 @@ export async function handleLogin(request: Request, env: Env): Promise<Response>
   const state = randomState();
   const url = buildAuthorizeUrl(env.DISCORD_CLIENT_ID, redirectUri(env), state);
   const stateCookie = `${STATE_COOKIE}=${state}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600`;
-  return new Response(null, { status: 302, headers: { Location: url, 'Set-Cookie': stateCookie } });
+  const next = safeNext(new URL(request.url).searchParams.get('next'));
+  const nextCookie = `${NEXT_COOKIE}=${encodeURIComponent(next)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600`;
+  const headers = new Headers();
+  headers.set('Location', url);
+  headers.append('Set-Cookie', stateCookie);
+  headers.append('Set-Cookie', nextCookie);
+  return new Response(null, { status: 302, headers });
 }
 
 /** GET /api/auth/callback → 换取身份，校验白名单，签发会话 */
@@ -153,6 +176,36 @@ export async function handleCallback(request: Request, env: Env): Promise<Respon
   }
   try {
     const user = await exchangeCode(env.DISCORD_CLIENT_ID, env.DISCORD_CLIENT_SECRET, code, redirectUri(env));
+    const nextRaw = getCookie(request, NEXT_COOKIE);
+    let next = '/';
+    if (nextRaw) {
+      try { next = safeNext(decodeURIComponent(nextRaw)); } catch { next = '/'; }
+    }
+    // FS农场网页版：任意服务器成员都可登录（普通成员会话 role=member），数据和 Discord 指令版共用 D1
+    if (next === '/FSfarm/') {
+      const guildId = env.GUILD_ID || '1512169941921562705';
+      if (env.BOT_TOKEN) {
+        const roles = await getMemberRoles(env.BOT_TOKEN, guildId, user.id).catch(() => null);
+        if (roles === null) return htmlResponse(403, '你还没有加入本服务器，请先加入 Discord 服务器后再登录 FS农场。');
+      }
+      await upsertUser(env.DB, {
+        discord_id: user.id,
+        username: user.username,
+        global_name: user.global_name,
+        avatar_hash: user.avatar,
+      });
+      const payload: SessionPayload = {
+        uid: user.id,
+        name: user.global_name || user.username,
+        role: 'member',
+        exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SEC,
+      };
+      const headers = new Headers();
+      headers.set('Location', next);
+      headers.append('Set-Cookie', await makeSessionCookie(payload, env.SESSION_SECRET, isSecureOrigin(env)));
+      headers.append('Set-Cookie', clearNextCookie());
+      return new Response(null, { status: 302, headers });
+    }
     // 引导机制：第一个 OAuth 登录者自动成为 owner；之后的新用户走自动注册（检测服务器管理权限）
     let mod = await getModerator(env.DB, user.id);
     if (!mod) {
@@ -181,10 +234,11 @@ export async function handleCallback(request: Request, env: Env): Promise<Respon
       role: mod!.role,
       exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SEC,
     };
-    return new Response(null, {
-      status: 302,
-      headers: { Location: '/', 'Set-Cookie': await makeSessionCookie(payload, env.SESSION_SECRET, isSecureOrigin(env)) },
-    });
+    const headers = new Headers();
+    headers.set('Location', next);
+    headers.append('Set-Cookie', await makeSessionCookie(payload, env.SESSION_SECRET, isSecureOrigin(env)));
+    headers.append('Set-Cookie', clearNextCookie());
+    return new Response(null, { status: 302, headers });
   } catch (e) {
     console.error('OAuth callback error:', e);
     return htmlResponse(500, 'Discord 登录失败，请稍后重试');
@@ -198,8 +252,13 @@ export async function handleMe(request: Request, env: Env): Promise<Response> {
   return json({ loggedIn: true, moderator: s.moderator });
 }
 
-export async function handleLogout(_request: Request, env: Env): Promise<Response> {
-  return new Response(null, { status: 302, headers: { Location: '/', 'Set-Cookie': clearSessionCookie(isSecureOrigin(env)) } });
+export async function handleLogout(request: Request, env: Env): Promise<Response> {
+  const next = safeNext(new URL(request.url).searchParams.get('next'));
+  const headers = new Headers();
+  headers.set('Location', next);
+  headers.append('Set-Cookie', clearSessionCookie(isSecureOrigin(env)));
+  headers.append('Set-Cookie', clearNextCookie());
+  return new Response(null, { status: 302, headers });
 }
 
 // ---------- 工具 ----------
@@ -246,4 +305,3 @@ function htmlResponse(status: number, message: string): Response {
     { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
   );
 }
-

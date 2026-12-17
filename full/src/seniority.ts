@@ -10,6 +10,8 @@
 import { addMemberRole, getMemberRoles, removeMemberRole } from './discord';
 import { addAudit } from './db';
 import type { Env } from './types';
+import { getChickenShit, addChickenShit, formatJin } from './currency';
+import { addUserProp, getPropById } from './props';
 
 // ---------------- 配置 ----------------
 export interface SeniorityConfig {
@@ -55,6 +57,12 @@ export interface SeniorityConfig {
   red_packet_lucky_role_id: string;
   /** 手气王身份组时长（分钟，0=不启用） */
   red_packet_lucky_duration_minutes: number;
+  /** 红包鸡屎位身份组 ID（空=不能塞鸡屎） */
+  rp_jishi_role_id: string;
+  /** 红包鸡屎位身份组时长（分钟，0=不启用） */
+  rp_jishi_duration_minutes: number;
+  /** 红包鸡屎位领到的人获得多少斤鸡屎（默认 0.5） */
+  rp_jishi_reward: number;
 }
 
 export async function getSeniorityConfig(db: D1Database, guildId: string): Promise<SeniorityConfig> {
@@ -86,14 +94,17 @@ export async function getSeniorityConfig(db: D1Database, guildId: string): Promi
     red_packet_default_remarks: (row?.red_packet_default_remarks as string) ?? '来取我资历|是兄弟就来领我',
     red_packet_lucky_role_id: (row?.red_packet_lucky_role_id as string) ?? '',
     red_packet_lucky_duration_minutes: Number(row?.red_packet_lucky_duration_minutes ?? 0),
+    rp_jishi_role_id: String(row?.rp_jishi_role_id ?? ''),
+    rp_jishi_duration_minutes: Number(row?.rp_jishi_duration_minutes ?? 0),
+    rp_jishi_reward: Number(row?.rp_jishi_reward ?? 0.5),
   };
 }
 
 export async function setSeniorityConfig(db: D1Database, c: SeniorityConfig): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO seniority_config (guild_id, permission_role_id, checkin_amount, timezone, lottery_cost, announce_channel_id, test_mode, first_checkin_reward, activity_checkin_reward, activity_name, activity_blessing, activity_start, activity_end, notice_announcement, wardrobe_priv_role_id, wardrobe_free_role_ids, seniority_access, red_packet_enabled, red_packet_daily_limit, red_packet_max_count, red_packet_max_amount, red_packet_default_remarks, red_packet_lucky_role_id, red_packet_lucky_duration_minutes, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      `INSERT INTO seniority_config (guild_id, permission_role_id, checkin_amount, timezone, lottery_cost, announce_channel_id, test_mode, first_checkin_reward, activity_checkin_reward, activity_name, activity_blessing, activity_start, activity_end, notice_announcement, wardrobe_priv_role_id, wardrobe_free_role_ids, seniority_access, red_packet_enabled, red_packet_daily_limit, red_packet_max_count, red_packet_max_amount, red_packet_default_remarks, red_packet_lucky_role_id, red_packet_lucky_duration_minutes, rp_jishi_role_id, rp_jishi_duration_minutes, rp_jishi_reward, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
        ON CONFLICT(guild_id) DO UPDATE SET
          permission_role_id = excluded.permission_role_id,
          checkin_amount = excluded.checkin_amount,
@@ -118,6 +129,9 @@ export async function setSeniorityConfig(db: D1Database, c: SeniorityConfig): Pr
          red_packet_default_remarks = excluded.red_packet_default_remarks,
          red_packet_lucky_role_id = excluded.red_packet_lucky_role_id,
          red_packet_lucky_duration_minutes = excluded.red_packet_lucky_duration_minutes,
+         rp_jishi_role_id = excluded.rp_jishi_role_id,
+         rp_jishi_duration_minutes = excluded.rp_jishi_duration_minutes,
+         rp_jishi_reward = excluded.rp_jishi_reward,
          updated_at = datetime('now')`
     )
     .bind(
@@ -144,7 +158,10 @@ export async function setSeniorityConfig(db: D1Database, c: SeniorityConfig): Pr
       Math.max(1, Math.min(1000, Math.floor(c.red_packet_max_amount || 1000))),
       c.red_packet_default_remarks || '',
       c.red_packet_lucky_role_id || '',
-      Math.max(0, Math.floor(c.red_packet_lucky_duration_minutes || 0))
+      Math.max(0, Math.floor(c.red_packet_lucky_duration_minutes || 0)),
+      c.rp_jishi_role_id || '',
+      Math.max(0, Math.floor(c.rp_jishi_duration_minutes || 0)),
+      Math.max(0, Number(c.rp_jishi_reward || 0))
     )
     .run();
 }
@@ -262,10 +279,37 @@ export async function debit(db: D1Database, guildId: string, userId: string, amo
   return { ok: true, balance: bal };
 }
 
+/** 扣费（批量版）：ensure + 条件扣款 + 读余额 合并为一次往返，成功后补一条流水。
+ *  语义与 debit 完全一致，仅少两次网络往返。 */
+export async function debitBatched(db: D1Database, guildId: string, userId: string, amount: number, reason: string, refType?: string | null, refId?: string | null): Promise<{ ok: boolean; balance: number }> {
+  const [insRes, updRes, selRes] = await db.batch([
+    db.prepare('INSERT OR IGNORE INTO seniority_accounts (guild_id, user_id, balance, total_earned) VALUES (?, ?, 0, 0)').bind(guildId, userId),
+    db.prepare("UPDATE seniority_accounts SET balance = balance - ?, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND balance >= ?").bind(amount, guildId, userId, amount),
+    db.prepare('SELECT balance FROM seniority_accounts WHERE guild_id = ? AND user_id = ?').bind(guildId, userId),
+  ]);
+  void insRes;
+  const bal = Number(((selRes.results ?? [])[0] as { balance: number } | undefined)?.balance ?? 0);
+  if ((updRes.meta?.changes ?? 0) === 0) return { ok: false, balance: bal };
+  await addLedger(db, guildId, userId, -amount, bal, reason, refType ?? null, refId ?? null);
+  return { ok: true, balance: bal };
+}
+
+/** 加余额（批量版）：ensure + 加款 + 读余额 合并为一次往返，成功后补一条流水。 */
+export async function refundBatched(db: D1Database, guildId: string, userId: string, amount: number, reason: string, refType?: string | null, refId?: string | null): Promise<number> {
+  const [, , selRes] = await db.batch([
+    db.prepare('INSERT OR IGNORE INTO seniority_accounts (guild_id, user_id, balance, total_earned) VALUES (?, ?, 0, 0)').bind(guildId, userId),
+    db.prepare("UPDATE seniority_accounts SET balance = balance + ?, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?").bind(amount, guildId, userId),
+    db.prepare('SELECT balance FROM seniority_accounts WHERE guild_id = ? AND user_id = ?').bind(guildId, userId),
+  ]);
+  const bal = Number(((selRes.results ?? [])[0] as { balance: number } | undefined)?.balance ?? 0);
+  await addLedger(db, guildId, userId, amount, bal, reason, refType ?? null, refId ?? null);
+  return bal;
+}
+
 // ---------------- 业务日期（按配置时区） ----------------
-export function businessDate(tz: string): string {
+export function businessDate(tz: string, at: Date = new Date()): string {
   try {
-    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(at);
     const map: Record<string, string> = {};
     for (const p of parts) map[p.type] = p.value;
     return `${map.year}-${map.month}-${map.day}`;
@@ -357,13 +401,25 @@ export interface LotteryPrize {
   duration_minutes: number | null;
   announce: number;
   enabled: number;
+  /** 抽中时额外给多少斤鸡屎（0 = 不给） */
+  jishi_amount: number;
+  /** 奖池：ZILI=资历奖池（默认），JISHI=鸡屎奖池 */
+  pool: string;
+  /** 奖品类别：ROLE=奖励身份组（默认）/ PROP=道具 */
+  prize_type: string;
+  /** 道具奖品：道具 ID（0=未配置） */
+  prop_id: number;
+  /** 道具奖品：发放数量 */
+  prop_quantity: number;
 }
 
-export async function listPrizes(db: D1Database, guildId: string, onlyEnabled = false): Promise<LotteryPrize[]> {
+export type PrizePool = 'ZILI' | 'JISHI';
+
+export async function listPrizes(db: D1Database, guildId: string, onlyEnabled = false, pool: PrizePool = 'ZILI'): Promise<LotteryPrize[]> {
   const sql = onlyEnabled
-    ? 'SELECT * FROM seniority_lottery_prizes WHERE guild_id = ? AND enabled = 1 ORDER BY id ASC'
-    : 'SELECT * FROM seniority_lottery_prizes WHERE guild_id = ? ORDER BY id ASC';
-  return db.prepare(sql).bind(guildId).all<LotteryPrize>().then((r) => r.results ?? []);
+    ? 'SELECT * FROM seniority_lottery_prizes WHERE guild_id = ? AND pool = ? AND enabled = 1 ORDER BY id ASC'
+    : 'SELECT * FROM seniority_lottery_prizes WHERE guild_id = ? AND pool = ? ORDER BY id ASC';
+  return db.prepare(sql).bind(guildId, pool).all<LotteryPrize>().then((r) => r.results ?? []);
 }
 
 function pickWeighted(list: LotteryPrize[]): LotteryPrize | null {
@@ -466,15 +522,17 @@ export interface LotteryBatchResult {
 }
 
 /** 单次抽取的选奖规则（与原有单次逻辑一致：权重随机；永久且已拥有→重抽；空身份组照常参与） */
-function pickPrizeForDraw(prizes: LotteryPrize[], owned: Set<string> | null): LotteryPrize | null {
+function pickPrizeForDraw(prizes: LotteryPrize[], permanentOwned: Set<string>): LotteryPrize | null {
   const excluded = new Set<number>();
   for (let attempt = 0; attempt < prizes.length + 5; attempt++) {
     const pool = prizes.filter((p) => !excluded.has(p.id));
     if (!pool.length) break;
     const cand = pickWeighted(pool);
     if (!cand) break;
-    if (cand.role_id && cand.duration_minutes == null && owned && owned.has(cand.role_id)) {
-      excluded.add(cand.id); // 永久且已拥有 → 重抽
+    // 该角色已经永久拥有：再抽到同角色（无论奖品是永久还是限时）都没有意义，
+    // 永久会白扣一次成本、限时还会把永久记录降级成限时，所以直接重抽。
+    if (cand.role_id && permanentOwned.has(cand.role_id)) {
+      excluded.add(cand.id);
       continue;
     }
     return cand;
@@ -482,68 +540,266 @@ function pickPrizeForDraw(prizes: LotteryPrize[], owned: Set<string> | null): Lo
   return null;
 }
 
+/** 已「永久拥有」的角色：荣誉柜永久条目 + 有效永久台账 + 成员身上没有限时台账的角色 */
+async function loadPermanentOwnedRoles(env: Env, guildId: string, userId: string): Promise<Set<string>> {
+  const [permRows, timedRows, member] = await Promise.all([
+    env.DB
+      .prepare(
+        "SELECT role_id FROM seniority_wardrobe WHERE guild_id = ? AND user_id = ? AND status IN ('OWNED','EQUIPPED') AND expires_at IS NULL" +
+          " UNION SELECT role_id FROM seniority_grants WHERE guild_id = ? AND user_id = ? AND status = 'ACTIVE' AND expires_at IS NULL",
+      )
+      .bind(guildId, userId, guildId, userId)
+      .all<{ role_id: string }>(),
+    env.DB
+      .prepare(
+        "SELECT role_id FROM seniority_wardrobe WHERE guild_id = ? AND user_id = ? AND status IN ('OWNED','EQUIPPED') AND expires_at IS NOT NULL" +
+          " UNION SELECT role_id FROM seniority_grants WHERE guild_id = ? AND user_id = ? AND status = 'ACTIVE' AND expires_at IS NOT NULL",
+      )
+      .bind(guildId, userId, guildId, userId)
+      .all<{ role_id: string }>(),
+    env.BOT_TOKEN ? getMemberRoles(env.BOT_TOKEN, guildId, userId) : Promise.resolve(null),
+  ]);
+  const permanent = new Set<string>();
+  for (const row of permRows.results ?? []) permanent.add(row.role_id);
+  const timed = new Set<string>();
+  for (const row of timedRows.results ?? []) timed.add(row.role_id);
+  // 成员身上带着、又没有任何限时台账的角色，视为历史直接发放的永久角色
+  for (const roleId of Array.from(member ?? [])) if (!timed.has(roleId)) permanent.add(roleId);
+  return permanent;
+}
+
 /**
  * 多次抽奖：按 lottery_cost×count 一次性原子扣费（一条总流水），逐次独立抽取。
  * 复用现有身份组发放/叠加/到期/失败待办逻辑；空身份组计一次“未中奖”（照常消耗）；
  * 发放失败的那一次退回其单独成本并记入待办。
  */
-export async function doLotteryBatch(env: Env, guildId: string, userId: string, count: number): Promise<LotteryBatchResult> {
+export async function doLotteryBatch(env: Env, guildId: string, userId: string, count: number, pool: PrizePool = 'ZILI'): Promise<LotteryBatchResult> {
   const cfg = await getSeniorityConfig(env.DB, guildId);
-  if (!env.BOT_TOKEN) return { ok: false, message: 'Bot 未配置，暂无法抽奖', balance: await getBalance(env.DB, guildId, userId), announces: [] };
-  const prizes = await listPrizes(env.DB, guildId, true);
-  if (!prizes.length) return { ok: false, message: '管理员尚未配置任何抽奖奖品', balance: await getBalance(env.DB, guildId, userId), announces: [] };
-  const cost = cfg.lottery_cost;
+  const isJishiPool = pool === 'JISHI';
+  if (!env.BOT_TOKEN) return { ok: false, message: 'Bot 未配置，暂无法抽奖', balance: isJishiPool ? await getChickenShit(env, guildId, userId) : await getBalance(env.DB, guildId, userId), announces: [] };
+  const prizes = await listPrizes(env.DB, guildId, true, pool);
+  if (!prizes.length) return { ok: false, message: isJishiPool ? '管理员尚未配置任何鸡屎奖池奖品' : '管理员尚未配置任何抽奖奖品', balance: isJishiPool ? await getChickenShit(env, guildId, userId) : await getBalance(env.DB, guildId, userId), announces: [] };
+  const owned = await loadPermanentOwnedRoles(env, guildId, userId);
+  // 奖池内所有启用的身份组奖品（不把“未中奖”和道具奖品算作身份组）都已永久拥有时，
+  // 直接提示并保留用户货币；无论奖池是否还有“未中奖”项都不再抽取、不扣费。
+  const rolePrizes = prizes.filter((p) => String(p.prize_type || 'ROLE') !== 'PROP' && !!String(p.role_id || '').trim());
+  if (rolePrizes.length > 0 && rolePrizes.every((p) => owned.has(String(p.role_id)))) {
+    const balance = isJishiPool ? await getChickenShit(env, guildId, userId) : await getBalance(env.DB, guildId, userId);
+    return { ok: false, message: '您已拥有奖池内全部身份组，请收好您的资历，等待下一期奖池开启', balance, announces: [] };
+  }
+  // 鸡屎奖池：每一抽固定消耗 1 斤鸡屎；资历奖池：按后台配置的每次抽奖消耗
+  const cost = isJishiPool ? 1 : cfg.lottery_cost;
   const totalCost = cost * count;
-  const before = await getBalance(env.DB, guildId, userId);
-  if (before < totalCost) return { ok: false, message: `资历不足：抽奖 ${count} 次需 ${totalCost} 资历，你当前只有 ${before}。`, balance: before, announces: [] };
+  const before = isJishiPool ? await getChickenShit(env, guildId, userId) : await getBalance(env.DB, guildId, userId);
+  if (before < totalCost) {
+    return {
+      ok: false,
+      message: isJishiPool
+        ? `鸡屎不足：抽奖 ${count} 次需 ${formatJin(totalCost)} 斤鸡屎，你当前只有 ${formatJin(before)} 斤。`
+        : `资历不足：抽奖 ${count} 次需 ${totalCost} 资历，你当前只有 ${before}。`,
+      balance: before,
+      announces: [],
+    };
+  }
 
-  const d = await debit(env.DB, guildId, userId, totalCost, `抽奖 ${count} 次`, 'LOTTERY', null);
-  if (!d.ok) return { ok: false, message: `资历不足：抽奖 ${count} 次需 ${totalCost} 资历，你当前只有 ${d.balance}。`, balance: d.balance, announces: [] };
+  if (isJishiPool) {
+    await addChickenShit(env, guildId, userId, -totalCost, `鸡屎抽奖 ${count} 次`);
+  } else {
+    const d = await debit(env.DB, guildId, userId, totalCost, `抽奖 ${count} 次`, 'LOTTERY', null);
+    if (!d.ok) return { ok: false, message: `资历不足：抽奖 ${count} 次需 ${totalCost} 资历，你当前只有 ${d.balance}。`, balance: d.balance, announces: [] };
+  }
 
-  const owned = await getMemberRoles(env.BOT_TOKEN, guildId, userId);
   const winCounts = new Map<string, number>();
   const announceCounts = new Map<string, number>();
   const wonRoles: { roleId: string; name: string }[] = [];
+  const propGains = new Map<number, number>();
   let miss = 0; // 空身份组=未中奖（消耗成本）
   let fail = 0; // 入柜失败（已退款）
   let noPrizeRefund = 0; // 全部永久奖品均已拥有（该次退款）
 
+  // 循环里只做内存计算，最后一次性写库：100 连抽原来要几百次 D1 往返，把后台都拖卡
+  const nowMs = Date.now();
+  const [wardrobeRows, activityRows] = await Promise.all([
+    env.DB
+      .prepare("SELECT id, role_id, item_name, duration_minutes, expires_at FROM seniority_wardrobe WHERE guild_id = ? AND user_id = ? AND status IN ('OWNED','EQUIPPED')")
+      .bind(guildId, userId)
+      .all<{ id: number; role_id: string; item_name: string; duration_minutes: number | null; expires_at: string | null }>(),
+    env.DB
+      .prepare("SELECT id, target_role_id FROM seniority_activities WHERE guild_id = ? AND status = 'ACTIVE' AND start_at <= ? AND end_at > ?")
+      .bind(guildId, nowMs, nowMs)
+      .all<{ id: number; target_role_id: string | null }>(),
+  ]);
+
+  interface WardrobeState {
+    id: number;
+    isNew: boolean;
+    permanent: boolean;
+    expires: string | null;
+    minutes: number | null;
+    name: string;
+    touched: boolean;
+  }
+  const wardrobe = new Map<string, WardrobeState>();
+  for (const r of wardrobeRows.results ?? []) {
+    const roleId = String(r.role_id || '');
+    if (!roleId) continue;
+    wardrobe.set(roleId, {
+      id: Number(r.id),
+      isNew: false,
+      permanent: r.expires_at == null && r.duration_minutes == null,
+      expires: r.expires_at ?? null,
+      minutes: r.duration_minutes ?? null,
+      name: String(r.item_name || ''),
+      touched: false,
+    });
+  }
+  const actByRole = new Map<string, number>();
+  for (const a of activityRows.results ?? []) {
+    if (a.target_role_id) actByRole.set(String(a.target_role_id), Number(a.id));
+  }
+  const actMinutes = new Map<number, number>();
+  let refundAccum = 0;
+  let jishiGain = 0;
+
   for (let i = 0; i < count; i++) {
     const chosen = pickPrizeForDraw(prizes, owned);
     if (!chosen) {
-      await refund(env.DB, guildId, userId, cost, '抽奖退款（已拥有全部永久奖品）', 'LOTTERY', null);
+      refundAccum += cost;
       noPrizeRefund++;
+      continue;
+    }
+    if (chosen.prize_type === 'PROP') {
+      // 道具奖品：不发身份组，累计数量后与荣誉柜同一个 D1 batch 写进用户背包
+      const pid = Number(chosen.prop_id || 0);
+      const qty = Math.max(0, Math.trunc(Number(chosen.prop_quantity || 0)));
+      if (pid <= 0 || qty <= 0) {
+        miss++;
+        continue;
+      }
+      propGains.set(pid, (propGains.get(pid) || 0) + qty);
+      winCounts.set(chosen.name, (winCounts.get(chosen.name) || 0) + 1);
+      if (chosen.announce) announceCounts.set(chosen.name, (announceCounts.get(chosen.name) || 0) + 1);
+      const propPrizeJishi = Number(chosen.jishi_amount || 0);
+      if (propPrizeJishi > 0) jishiGain += propPrizeJishi;
       continue;
     }
     if (!chosen.role_id) {
       miss++; // 空身份组：未中奖，照常消耗
       continue;
     }
-    let addedOk = false;
-    try {
-      await addOrExtendWardrobe(env, guildId, userId, chosen.role_id, chosen.name, 'LOTTERY', chosen.duration_minutes);
-      addedOk = true;
-    } catch (e) {
-      console.error('[wardrobe] add error', e);
+    const roleId = String(chosen.role_id);
+    let st = wardrobe.get(roleId);
+    if (!st) {
+      st = { id: 0, isNew: true, permanent: false, expires: null, minutes: null, name: chosen.name, touched: false };
+      wardrobe.set(roleId, st);
     }
-    if (!addedOk) {
-      await refund(env.DB, guildId, userId, cost, '抽奖退款（放入荣誉柜失败）', 'LOTTERY', String(chosen.id));
-      fail++;
-      continue;
+    if (chosen.duration_minutes == null) {
+      // 永久奖品：已有永久条目则不动，限时条目升级为永久
+      if (!st.permanent) {
+        st.permanent = true;
+        st.expires = null;
+        st.minutes = null;
+        st.touched = true;
+      }
+      // 同一次批量抽奖内立即标记为已永久拥有：后续抽次跳过该角色的全部奖品（含限时/永久），
+      // 避免重复中奖占次数或把刚抽到的永久角色再抽一次。
+      owned.add(roleId);
+    } else if (!st.permanent) {
+      const minutes = Math.max(0, chosen.duration_minutes);
+      st.expires = addMinutesUtc(st.expires, minutes);
+      st.minutes = (st.minutes ?? 0) + minutes;
+      st.touched = true;
     }
     winCounts.set(chosen.name, (winCounts.get(chosen.name) || 0) + 1);
     if (chosen.announce) announceCounts.set(chosen.name, (announceCounts.get(chosen.name) || 0) + 1);
-    if (!wonRoles.some((w) => w.roleId === chosen.role_id)) wonRoles.push({ roleId: chosen.role_id, name: chosen.name });
-    // 限时活动：累加抽到目标身份组的时长
-    await recordActivityGrant(env, guildId, userId, chosen.role_id, chosen.duration_minutes);
+    if (!wonRoles.some((w) => w.roleId === roleId)) wonRoles.push({ roleId, name: chosen.name });
+    // 限时活动：累加抽到目标身份组的时长（最后统一 upsert）
+    const actId = actByRole.get(roleId);
+    if (actId && chosen.duration_minutes != null && chosen.duration_minutes > 0) {
+      actMinutes.set(actId, (actMinutes.get(actId) ?? 0) + Math.max(0, chosen.duration_minutes));
+    }
+    // 奖品自带鸡屎：抽中就给，最后一次性入账
+    const prizeJishi = Number(chosen.jishi_amount || 0);
+    if (prizeJishi > 0) jishiGain += prizeJishi;
   }
 
-  const bal = await getBalance(env.DB, guildId, userId);
-  const parts: string[] = [`抽奖 ${count} 次，消耗 ${totalCost} 资历，抽奖后余额：${bal}`];
+  // 落库：每个身份组最多一条语句，活动记录一条，全部放进 batch
+  const stmts: D1PreparedStatement[] = [];
+  for (const [roleId, st] of wardrobe) {
+    if (!st.touched) continue;
+    if (st.isNew) {
+      stmts.push(
+        env.DB.prepare("INSERT INTO seniority_wardrobe (guild_id, user_id, role_id, item_name, source, duration_minutes, expires_at, status) VALUES (?, ?, ?, ?, 'LOTTERY', ?, ?, 'OWNED')").bind(
+          guildId,
+          userId,
+          roleId,
+          st.name,
+          st.permanent ? null : st.minutes,
+          st.permanent ? null : st.expires
+        )
+      );
+    } else {
+      stmts.push(
+        env.DB.prepare("UPDATE seniority_wardrobe SET duration_minutes = ?, expires_at = ?, item_name = ?, updated_at = datetime('now') WHERE id = ?").bind(
+          st.permanent ? null : st.minutes,
+          st.permanent ? null : st.expires,
+          st.name,
+          st.id
+        )
+      );
+    }
+  }
+  for (const [propId, qty] of propGains) {
+    stmts.push(
+      env.DB.prepare(
+        "INSERT INTO prop_inventory (guild_id, user_id, prop_id, quantity, updated_at) VALUES (?, ?, ?, ?, datetime('now')) ON CONFLICT(guild_id, user_id, prop_id) DO UPDATE SET quantity = quantity + excluded.quantity, updated_at = datetime('now')"
+      ).bind(guildId, userId, propId, qty)
+    );
+  }
+  if (jishiGain > 0) {
+    // 走 addChickenShit 以写入鸡屎流水（抽奖一次只加一笔）
+    await addChickenShit(env, guildId, userId, jishiGain, '抽奖奖励').catch((e) => console.error('[lottery] jishi gain error', e));
+  }
+  for (const [activityId, minutes] of actMinutes) {
+    stmts.push(
+      env.DB.prepare(
+        "INSERT INTO seniority_activity_entries (guild_id, activity_id, user_id, total_minutes) VALUES (?, ?, ?, ?) ON CONFLICT(activity_id, user_id) DO UPDATE SET total_minutes = total_minutes + excluded.total_minutes, updated_at = datetime('now')"
+      ).bind(guildId, activityId, userId, minutes)
+    );
+  }
+  try {
+    for (let i = 0; i < stmts.length; i += 20) {
+      await env.DB.batch(stmts.slice(i, i + 20));
+    }
+  } catch (e) {
+    console.error('[lottery] batch write error', e);
+    if (isJishiPool) {
+      await addChickenShit(env, guildId, userId, totalCost, '鸡屎抽奖失败，全额退还').catch(() => null);
+    } else {
+      await refund(env.DB, guildId, userId, totalCost, '抽奖写入失败，全额退款', 'LOTTERY', null).catch(() => null);
+    }
+    return { ok: false, message: '奖励发放失败，已全额退款，请重试', balance: isJishiPool ? await getChickenShit(env, guildId, userId) : await getBalance(env.DB, guildId, userId), announces: [] };
+  }
+  if (refundAccum > 0) {
+    if (isJishiPool) {
+      await addChickenShit(env, guildId, userId, refundAccum, '鸡屎抽奖退款（已拥有全部永久奖品）');
+    } else {
+      await refund(env.DB, guildId, userId, refundAccum, '抽奖退款（已拥有全部永久奖品）', 'LOTTERY', null);
+    }
+  }
+
+  const bal = isJishiPool ? await getChickenShit(env, guildId, userId) : await getBalance(env.DB, guildId, userId);
+  const parts: string[] = [
+    isJishiPool
+      ? `鸡屎抽奖 ${count} 次，消耗 ${formatJin(totalCost)} 斤鸡屎，抽奖后鸡屎余额：${formatJin(bal)} 斤`
+      : `抽奖 ${count} 次，消耗 ${totalCost} 资历，抽奖后余额：${bal}`,
+  ];
   if (winCounts.size) parts.push('中奖：' + [...winCounts.entries()].map(([n, c]) => `${n} ×${c}`).join('、'));
   if (miss > 0) parts.push(`未中奖 ×${miss}`);
   if (fail > 0) parts.push(`发放失败 ${fail} 次（已自动退款并记入待办）`);
   if (noPrizeRefund > 0) parts.push(`已拥有全部永久奖品 ${noPrizeRefund} 次（已退款）`);
+  if (propGains.size) parts.push('道具已放入背包，可用 /我的道具 查看');
+  if (jishiGain > 0) parts.push(`鸡屎：+${formatJin(jishiGain)} 斤`);
   const message = parts.join('\n');
   const announces = [...announceCounts.entries()].map(([n, c]) => `恭喜 <@${userId}> 抽中奖品「${n}」${c > 1 ? ` ×${c}` : ''}！`);
   return { ok: true, message: message.slice(0, 1900), balance: bal, announces, wonRoles };
@@ -553,6 +809,19 @@ export async function doLotteryBatch(env: Env, guildId: string, userId: string, 
 export interface ShopItem {
   id: number;
   guild_id: string;
+  /** 所属商店：seniority=原资历商店（默认）/ farm=农场商店 */
+  shop_key: string;
+  /** 农场商店·种子：对应的作物 ID（长大后变成的作物） */
+  seed_crop_id?: number;
+  /** 农场商店·种子：可编辑的种子符号表情 */
+  seed_emoji?: string;
+  /** 农场商店·农具：种类（FERTILIZER=肥料）、符号表情、生长增快分钟、产量提升百分比 */
+  tool_kind?: string;
+  tool_emoji?: string;
+  tool_growth_minutes?: number;
+  tool_yield_pct?: number;
+  /** 农场商店·粮食回收：奖励资历数量（>0 表示奖励资历；0=奖励身份组） */
+  reward_seniority?: number;
   name: string;
   price: number;
   role_id: string;
@@ -562,8 +831,14 @@ export interface ShopItem {
   announce: number;
   enabled: number;
   sort_order: number;
-  /** 商品类型：ROLE=奖励身份组 / INCOME_CARD=延迟收益卡 */
+  /** 鸡屎价格（斤，0 = 不收鸡屎）；鸡屎足够时优先扣鸡屎 */
+  jishi_price: number;
+  /** 商品类型：ROLE=奖励身份组 / INCOME_CARD=延迟收益卡 / PROP=道具 */
   item_type: string;
+  /** 道具商品：道具 ID（0=未配置） */
+  prop_id: number;
+  /** 道具商品：每次购买发放数量 */
+  prop_quantity: number;
   /** 延迟收益卡：每日收益（资历/自然日） */
   daily_income: number;
   /** 延迟收益卡：签到结算文案模板（支持 {item}/{days}/{income}/{total}，[zili]=本次结算金额含补结） */
@@ -572,6 +847,8 @@ export interface ShopItem {
   card_days: number;
   /** 补货目标值（补货按钮把库存补到该值；0=未设置） */
   restock_to: number;
+  /** 限购刷新时间（小时；0=终身限购） */
+  limit_reset_hours: number;
 }
 
 export interface IncomeCard {
@@ -640,20 +917,21 @@ export async function settleIncomeCards(env: Env, guildId: string, userId: strin
   return { total, lines };
 }
 
-export async function listShopItems(db: D1Database, guildId: string, onlyEnabled = false): Promise<ShopItem[]> {
+export async function listShopItems(db: D1Database, guildId: string, onlyEnabled = false, shopKey: 'seniority' | 'farm' = 'seniority'): Promise<ShopItem[]> {
   // 统一按 sort_order 升序、id 兜底；管理端与 Bot 复用同一排序口径
+  // shop_key：seniority=原资历商店 / farm=农场商店（共用商品表，按板块互相过滤）
   const sql = onlyEnabled
-    ? 'SELECT * FROM seniority_shop_items WHERE guild_id = ? AND enabled = 1 ORDER BY sort_order ASC, id ASC'
-    : 'SELECT * FROM seniority_shop_items WHERE guild_id = ? ORDER BY sort_order ASC, id ASC';
-  return db.prepare(sql).bind(guildId).all<ShopItem>().then((r) => r.results ?? []);
+    ? "SELECT * FROM seniority_shop_items WHERE guild_id = ? AND shop_key = ? AND enabled = 1 ORDER BY sort_order ASC, id ASC"
+    : "SELECT * FROM seniority_shop_items WHERE guild_id = ? AND shop_key = ? ORDER BY sort_order ASC, id ASC";
+  return db.prepare(sql).bind(guildId, shopKey).all<ShopItem>().then((r) => r.results ?? []);
 }
 
 /**
  * 批量保存排序：要求提交的是该服务器“完整、无重复、无缺失、无额外”的商品 ID 有序数组。
  * 校验通过后按数组位置写入 1..N（每条带 guild_id 条件，防跨服务器误更新）。
  */
-export async function reorderShopItems(db: D1Database, guildId: string, itemIds: number[]): Promise<{ ok: boolean; error?: string }> {
-  const cur = await db.prepare('SELECT id FROM seniority_shop_items WHERE guild_id = ?').bind(guildId).all<{ id: number }>();
+export async function reorderShopItems(db: D1Database, guildId: string, itemIds: number[], shopKey: 'seniority' | 'farm' = 'seniority'): Promise<{ ok: boolean; error?: string }> {
+  const cur = await db.prepare('SELECT id FROM seniority_shop_items WHERE guild_id = ? AND shop_key = ?').bind(guildId, shopKey).all<{ id: number }>();
   const current = new Set((cur.results ?? []).map((r) => r.id));
   if (!Array.isArray(itemIds) || itemIds.length !== current.size) return { ok: false, error: '商品集合不完整（可能有新增/删除），请刷新后重试' };
   const seen = new Set<number>();
@@ -662,12 +940,22 @@ export async function reorderShopItems(db: D1Database, guildId: string, itemIds:
     seen.add(id);
   }
   if (itemIds.length) {
-    await db.batch(itemIds.map((id, idx) => db.prepare('UPDATE seniority_shop_items SET sort_order = ? WHERE guild_id = ? AND id = ?').bind(idx + 1, guildId, id)));
+    await db.batch(itemIds.map((id, idx) => db.prepare('UPDATE seniority_shop_items SET sort_order = ? WHERE guild_id = ? AND shop_key = ? AND id = ?').bind(idx + 1, guildId, shopKey, id)));
   }
   return { ok: true };
 }
 
-async function countRedemptions(db: D1Database, guildId: string, userId: string, itemId: number): Promise<number> {
+async function countRedemptions(db: D1Database, guildId: string, userId: string, itemId: number, resetHours = 0): Promise<number> {
+  if (resetHours > 0) {
+    // 整点小时块计时：每笔购买归入所在整点小时，从购买块起保留 N 个整点小时块。
+    // 当前小时块 >= 购买小时块 + N 时，该笔记录不再计入限购。
+    const hours = Math.max(1, Math.floor(resetHours));
+    const row = await db
+      .prepare("SELECT COUNT(*) AS n FROM seniority_redemptions WHERE guild_id = ? AND user_id = ? AND item_id = ? AND status = 'DONE' AND CAST(strftime('%s', created_at) AS INTEGER) / 3600 >= CAST(strftime('%s', 'now') AS INTEGER) / 3600 - ?")
+      .bind(guildId, userId, itemId, hours - 1)
+      .first<{ n: number }>();
+    return Number(row?.n ?? 0);
+  }
   const r = await db
     .prepare("SELECT COUNT(*) AS n FROM seniority_redemptions WHERE guild_id = ? AND user_id = ? AND item_id = ? AND status = 'DONE'")
     .bind(guildId, userId, itemId)
@@ -684,33 +972,66 @@ export interface PurchaseResult {
   wardrobeRole?: string | null;
 }
 
-export async function doPurchase(env: Env, guildId: string, userId: string, itemId: number): Promise<PurchaseResult> {
+export async function doPurchase(env: Env, guildId: string, userId: string, itemId: number, shopKey: 'seniority' | 'farm' = 'seniority'): Promise<PurchaseResult> {
   const item = await env.DB.prepare('SELECT * FROM seniority_shop_items WHERE guild_id = ? AND id = ?').bind(guildId, itemId).first<ShopItem>();
-  if (!item || !item.enabled) return { ok: false, message: '商品不存在或已下架', balance: await getBalance(env.DB, guildId, userId) };
+  if (!item || !item.enabled || String(item.shop_key || 'seniority') !== shopKey) return { ok: false, message: '商品不存在或已下架', balance: await getBalance(env.DB, guildId, userId) };
   if (!env.BOT_TOKEN) return { ok: false, message: 'Bot 未配置，暂无法购买', balance: await getBalance(env.DB, guildId, userId) };
 
   if (item.per_user_limit != null) {
-    const cnt = await countRedemptions(env.DB, guildId, userId, itemId);
-    if (cnt >= item.per_user_limit) return { ok: false, message: `你已达该商品每人限购上限（${item.per_user_limit}）`, balance: await getBalance(env.DB, guildId, userId) };
+    const cnt = await countRedemptions(env.DB, guildId, userId, itemId, Number(item.limit_reset_hours || 0));
+    if (cnt >= item.per_user_limit) {
+      const resetText = item.limit_reset_hours && item.limit_reset_hours > 0 ? `（每 ${item.limit_reset_hours} 小时刷新）` : '（终身）';
+      return { ok: false, message: `你已达该商品每人限购上限（${item.per_user_limit}）${resetText}`, balance: await getBalance(env.DB, guildId, userId) };
+    }
   }
   const before = await getBalance(env.DB, guildId, userId);
-  if (before < item.price) return { ok: false, message: `资历不足：该商品需 ${item.price} 资历，你当前只有 ${before}。`, balance: before };
+  // 鸡屎优先：配了鸡屎价格且鸡屎够，就直接扣鸡屎；否则走资历
+  // 农场商店不支持鸡屎支付，强制 jishiPrice=0、只走资历
+  const jishiPrice = shopKey === 'farm' ? 0 : Math.max(0, Number(item.jishi_price || 0));
+  const jishiHave = jishiPrice > 0 ? await getChickenShit(env, guildId, userId) : 0;
+  const payWithJishi = jishiPrice > 0 && jishiHave >= jishiPrice;
+  const cashPrice = Math.max(0, Number(item.price || 0));
+  const canPayCash = cashPrice > 0 && before >= cashPrice;
+  if (!payWithJishi && !canPayCash) {
+    if (cashPrice <= 0 && jishiPrice > 0) {
+      return { ok: false, message: `鸡屎不足：该商品需 ${formatJin(jishiPrice)} 斤鸡屎，你当前 ${formatJin(jishiHave)} 斤。`, balance: before };
+    }
+    const hint = jishiPrice > 0 ? `（或用 ${formatJin(jishiPrice)} 斤鸡屎，你当前 ${formatJin(jishiHave)} 斤）` : '';
+    return { ok: false, message: `资历不足：该商品需 ${cashPrice} 资历，你当前只有 ${before}${hint}。`, balance: before };
+  }
 
-  const d = await debit(env.DB, guildId, userId, item.price, `购买「${item.name}」`, 'SHOP', String(itemId));
-  if (!d.ok) return { ok: false, message: `资历不足：该商品需 ${item.price} 资历，你当前只有 ${d.balance}。`, balance: d.balance };
+  let paidJishi = 0;
+  if (payWithJishi) {
+    const left = await addChickenShit(env, guildId, userId, -jishiPrice);
+    if (left < 0) return { ok: false, message: `鸡屎不足：该商品需 ${formatJin(jishiPrice)} 斤鸡屎`, balance: before };
+    paidJishi = jishiPrice;
+  } else {
+    const d = await debit(env.DB, guildId, userId, cashPrice, `购买「${item.name}」`, 'SHOP', String(itemId));
+    if (!d.ok) return { ok: false, message: `资历不足：该商品需 ${cashPrice} 资历，你当前只有 ${d.balance}。`, balance: d.balance };
+  }
+  // 任何失败都要按原支付方式退回
+  const refundPaid = async (reason: string): Promise<void> => {
+    if (paidJishi > 0) {
+      await addChickenShit(env, guildId, userId, paidJishi).catch(() => null);
+      return;
+    }
+    await refund(env.DB, guildId, userId, cashPrice, reason, 'SHOP', String(itemId));
+  };
+  const payText = paidJishi > 0 ? `${formatJin(paidJishi)} 斤鸡屎` : `${cashPrice} 资历`;
 
   // 库存扣减（仅限量商品；原子，防止超卖）
   let stockTaken = false;
   if (item.stock != null) {
     const s = await env.DB.prepare("UPDATE seniority_shop_items SET stock = stock - 1 WHERE id = ? AND guild_id = ? AND (stock IS NULL OR stock >= 1)").bind(itemId, guildId).run();
     if ((s.meta.changes ?? 0) === 0) {
-      const bal = await refund(env.DB, guildId, userId, item.price, '购买退款（库存不足）', 'SHOP', String(itemId));
-      return { ok: false, message: `库存不足，已退还 ${item.price} 资历。当前资历：${bal}`, balance: bal };
+      await refundPaid('购买退款（库存不足）');
+      const bal = await getBalance(env.DB, guildId, userId);
+      return { ok: false, message: `库存不足，已退还 ${payText}。当前资历：${bal}`, balance: bal };
     }
     stockTaken = true;
   }
 
-  const red = await env.DB.prepare("INSERT INTO seniority_redemptions (guild_id, user_id, item_id, cost, status) VALUES (?, ?, ?, ?, 'PROCESSING')").bind(guildId, userId, itemId, item.price).run();
+  const red = await env.DB.prepare("INSERT INTO seniority_redemptions (guild_id, user_id, item_id, cost, status) VALUES (?, ?, ?, ?, 'PROCESSING')").bind(guildId, userId, itemId, paidJishi > 0 ? 0 : cashPrice).run();
   const redId = Number(red.meta.last_row_id);
 
   // 延迟收益卡：不发放身份组，生成收益卡台账；收益在签到结算
@@ -723,14 +1044,43 @@ export async function doPurchase(env: Env, guildId: string, userId: string, item
       console.error('[shop] addIncomeCard error:', e);
       await env.DB.prepare("UPDATE seniority_redemptions SET status = 'FAILED' WHERE id = ?").bind(redId).run();
       if (stockTaken) await env.DB.prepare('UPDATE seniority_shop_items SET stock = stock + 1 WHERE id = ? AND guild_id = ? AND stock IS NOT NULL').bind(itemId, guildId).run();
-      const bal = await refund(env.DB, guildId, userId, item.price, `购买退款（生成收益卡失败：${item.name}）`, 'SHOP', String(itemId));
-      return { ok: false, message: `购买「${item.name}」失败，已退还 ${item.price} 资历。当前资历：${bal}`, balance: bal };
+      await refundPaid(`购买退款（生成收益卡失败：${item.name}）`);
+      const bal = await getBalance(env.DB, guildId, userId);
+      return { ok: false, message: `购买「${item.name}」失败，已退还 ${payText}。当前资历：${bal}`, balance: bal };
     }
     await env.DB.prepare("UPDATE seniority_redemptions SET status = 'DONE' WHERE id = ?").bind(redId).run();
     const bal = await getBalance(env.DB, guildId, userId);
     const daysText = item.card_days > 0 ? `有效期 ${item.card_days} 天` : '长期有效';
     const announce = `恭喜 <@${userId}> 购买了「${item.name}」延迟收益卡！（每日 ${item.daily_income} 资历，${daysText}）`;
-    return { ok: true, message: `${announce} 剩余资历：${bal}`, balance: bal, announce: item.announce ? announce : null };
+    return { ok: true, message: `${announce}（已扣 ${payText}）剩余资历：${bal}`, balance: bal, announce: item.announce ? announce : null };
+  }
+
+  // 道具商品：不发放身份组，直接把道具数量加到用户背包（/我的道具 查看）
+  if (item.item_type === 'PROP') {
+    const propId = Number(item.prop_id || 0);
+    const qty = Math.max(0, Math.trunc(Number(item.prop_quantity || 0)));
+    const prop = propId > 0 && qty > 0 ? await getPropById(env.DB, guildId, propId).catch(() => null) : null;
+    let addOk = false;
+    if (prop) {
+      try {
+        await addUserProp(env.DB, guildId, userId, propId, qty);
+        addOk = true;
+      } catch (e) {
+        console.error('[shop] addUserProp error:', e);
+      }
+    }
+    if (!addOk) {
+      await env.DB.prepare("UPDATE seniority_redemptions SET status = 'FAILED' WHERE id = ?").bind(redId).run();
+      if (stockTaken) await env.DB.prepare('UPDATE seniority_shop_items SET stock = stock + 1 WHERE id = ? AND guild_id = ? AND stock IS NOT NULL').bind(itemId, guildId).run();
+      await refundPaid(`购买退款（发放道具失败：${item.name}）`);
+      const bal = await getBalance(env.DB, guildId, userId);
+      return { ok: false, message: `购买「${item.name}」失败，已退还 ${payText}。当前资历：${bal}`, balance: bal };
+    }
+    await env.DB.prepare("UPDATE seniority_redemptions SET status = 'DONE' WHERE id = ?").bind(redId).run();
+    const bal = await getBalance(env.DB, guildId, userId);
+    const propName = String((prop as { name?: string })?.name || item.name);
+    const announce = `恭喜 <@${userId}> 购买了「${item.name}」！获得道具「${propName}」×${qty}（/我的道具 查看）。`;
+    return { ok: true, message: `${announce}（已扣 ${payText}）剩余资历：${bal}`, balance: bal, announce: item.announce ? announce : null };
   }
 
   let wOk = false;
@@ -745,22 +1095,32 @@ export async function doPurchase(env: Env, guildId: string, userId: string, item
   if (!wOk) {
     await env.DB.prepare("UPDATE seniority_redemptions SET status = 'FAILED' WHERE id = ?").bind(redId).run();
     if (stockTaken) await env.DB.prepare('UPDATE seniority_shop_items SET stock = stock + 1 WHERE id = ? AND guild_id = ? AND stock IS NOT NULL').bind(itemId, guildId).run();
-    await refund(env.DB, guildId, userId, item.price, `购买退款（放入荣誉柜失败：${item.name}）`, 'SHOP', String(itemId));
+    await refundPaid(`购买退款（放入荣誉柜失败：${item.name}）`);
     const bal = await getBalance(env.DB, guildId, userId);
-    return { ok: false, message: `购买「${item.name}」时放入荣誉柜失败，已自动退还 ${item.price} 资历。当前资历：${bal}`, balance: bal };
+    return { ok: false, message: `购买「${item.name}」时放入荣誉柜失败，已自动退还 ${payText}。当前资历：${bal}`, balance: bal };
   }
 
   await env.DB.prepare("UPDATE seniority_redemptions SET status = 'DONE' WHERE id = ?").bind(redId).run();
   const bal = await getBalance(env.DB, guildId, userId);
   const durText = `${fmtDurationHours(item.duration_minutes)}${wExt ? '（已叠加时长）' : ''}`;
   const announce = `恭喜 <@${userId}> 购买了「${item.name}」！奖励身份组：${durText}（已放入荣誉柜）。`;
-  return { ok: true, message: `${announce} 用 /荣誉柜 穿戴。剩余资历：${bal}`, balance: bal, announce: item.announce ? announce : null, wardrobeRole: item.role_id };
+  return { ok: true, message: `${announce} 用 /荣誉柜 穿戴。（已扣 ${payText}）剩余资历：${bal}`, balance: bal, announce: item.announce ? announce : null, wardrobeRole: item.role_id };
 }
 
 // ---------------- 后台查询 ----------------
 export async function listAccounts(db: D1Database, guildId: string, limit: number, offset: number) {
   const [list, total] = await Promise.all([
-    db.prepare('SELECT * FROM seniority_accounts WHERE guild_id = ? ORDER BY balance DESC, updated_at DESC LIMIT ? OFFSET ?').bind(guildId, limit, offset).all(),
+    db
+      .prepare(
+        `SELECT a.*, u.username AS user_name, u.global_name AS user_global_name
+           FROM seniority_accounts a
+           LEFT JOIN users u ON u.discord_id = a.user_id
+          WHERE a.guild_id = ?
+          ORDER BY a.balance DESC, a.updated_at DESC
+          LIMIT ? OFFSET ?`
+      )
+      .bind(guildId, limit, offset)
+      .all(),
     db.prepare('SELECT COUNT(*) AS n FROM seniority_accounts WHERE guild_id = ?').bind(guildId).first<{ n: number }>(),
   ]);
   return { items: list.results ?? [], total: total?.n ?? 0 };
@@ -788,6 +1148,8 @@ export interface TestGrantResult {
   amount: number;
   balanceAfter: number;
   batchId: string;
+  currency?: 'ZILI' | 'JISHI';
+  chickenShitAfter?: number;
 }
 
 /**
@@ -800,11 +1162,17 @@ export async function testGrantToUser(
   guildId: string,
   targetUserId: string,
   amount: number,
-  actor: { discord_id: string; username: string }
+  actor: { discord_id: string; username: string },
+  currency: 'ZILI' | 'JISHI' = 'ZILI'
 ): Promise<TestGrantResult> {
   const cfg = await getSeniorityConfig(env.DB, guildId);
   if (cfg.test_mode !== 1) throw new Error('请先开启资历测试模式');
   const batchId = crypto.randomUUID();
+  if (currency === 'JISHI') {
+    const after = await addChickenShit(env, guildId, targetUserId, amount, '测试模式发放');
+    await env.DB.prepare('INSERT INTO audit_log (actor_id, actor_name, action, detail) VALUES (?, ?, ?, ?)').bind(actor.discord_id, actor.username, 'SENIORITY_TEST_GRANT', `测试模式发放鸡屎：操作者 ${actor.username}（${actor.discord_id}），目标 ${targetUserId}，数量 ${amount} 斤，批次 ${batchId}`).run();
+    return { targetUserId, amount, balanceAfter: after, batchId, currency: 'JISHI', chickenShitAfter: after };
+  }
   const stmts: D1PreparedStatement[] = [
     // 账户不存在则先以零余额创建
     env.DB.prepare('INSERT OR IGNORE INTO seniority_accounts (guild_id, user_id, balance, total_earned) VALUES (?, ?, 0, 0)').bind(guildId, targetUserId),
@@ -960,6 +1328,10 @@ export async function addOrExtendWardrobe(env: Env, guildId: string, userId: str
   }
   const minutes = Math.max(0, durationMinutes);
   if (existing) {
+    // 已经是永久条目：限时奖励不再叠加，也不能把 expires_at 从 NULL 改成时间（那会降级成限时）
+    if (existing.expires_at == null) {
+      return { itemId: existing.id, extended: false, expiresAt: null };
+    }
     const newExp = addMinutesUtc(existing.expires_at, minutes);
     await env.DB.prepare("UPDATE seniority_wardrobe SET expires_at = ?, duration_minutes = COALESCE(duration_minutes, 0) + ?, item_name = ?, updated_at = datetime('now') WHERE id = ?").bind(newExp, minutes, itemName, existing.id).run();
     return { itemId: existing.id, extended: true, expiresAt: newExp };
@@ -988,7 +1360,8 @@ export async function syncWardrobeFromMember(env: Env, guildId: string, userId: 
     .all<{ id: number; role_id: string; status: string }>();
   const stmts: D1PreparedStatement[] = [];
   for (const it of items.results ?? []) {
-    const want = member.has(it.role_id) ? 'EQUIPPED' : 'OWNED';
+    // 屎盆子 / 牛奶碗生效期间，不能因为成员被临时扣上这个身份组就把柜里同角色的条目同步成“穿戴中”
+    const want = member.has(it.role_id) && !(it.status === 'OWNED' && (await isForcedTitleActive(env.DB, guildId, userId, it.role_id))) ? 'EQUIPPED' : 'OWNED';
     if (it.status !== want) stmts.push(env.DB.prepare("UPDATE seniority_wardrobe SET status = ?, updated_at = datetime('now') WHERE id = ?").bind(want, it.id));
   }
   if (stmts.length) await env.DB.batch(stmts);
@@ -1004,10 +1377,14 @@ export async function equipWardrobeItem(env: Env, guildId: string, userId: strin
   // 兼容历史：把除目标外、仍在身上的荣誉柜身份组全部脱掉，保证只留一个
   const member = await getMemberRoles(env.BOT_TOKEN, guildId, userId);
   const others = await env.DB
-    .prepare("SELECT id, role_id FROM seniority_wardrobe WHERE guild_id = ? AND user_id = ? AND status IN ('OWNED','EQUIPPED') AND id <> ?")
+    .prepare("SELECT id, role_id, duration_minutes, expires_at FROM seniority_wardrobe WHERE guild_id = ? AND user_id = ? AND status IN ('OWNED','EQUIPPED') AND id <> ?")
     .bind(guildId, userId, item.id)
-    .all<{ id: number; role_id: string }>();
+    .all<{ id: number; role_id: string; duration_minutes: number | null; expires_at: string | null }>();
   for (const o of others.results ?? []) {
+    // 永久条目不动：换穿限时身份组不能把永久的身份组脱下来（否则等于被覆盖）
+    if (o.duration_minutes == null && o.expires_at == null) continue;
+    // 屎盆子头衔生效中：不能被换穿别的身份组顶掉
+    if (await isForcedTitleActive(env.DB, guildId, userId, o.role_id)) continue;
     if (member && member.has(o.role_id)) {
       await removeMemberRole(env.BOT_TOKEN, guildId, userId, o.role_id);
     }
@@ -1022,19 +1399,198 @@ export async function equipWardrobeItem(env: Env, guildId: string, userId: strin
 export async function unequipWardrobe(env: Env, guildId: string, userId: string): Promise<{ ok: boolean; message: string }> {
   const cur = await getEquippedItem(env.DB, guildId, userId);
   if (!cur) return { ok: false, message: '当前没有穿戴中的身份组' };
+  // 屎盆子头衔生效中：不能脱下
+  if (await isForcedTitleActive(env.DB, guildId, userId, cur.role_id)) {
+    return { ok: false, message: '这个头衔在「屎盆子」效果生效中，暂时脱不下来' };
+  }
   if (env.BOT_TOKEN) await removeMemberRole(env.BOT_TOKEN, guildId, userId, cur.role_id);
   await env.DB.prepare("UPDATE seniority_wardrobe SET status = 'OWNED', updated_at = datetime('now') WHERE id = ?").bind(cur.id).run();
   return { ok: true, message: '已卸下当前身份组' };
 }
 
+// ---------------- 屎盆子：强制头衔（生效期间不可脱下） ----------------
+
+/** 屎盆子一次使用的强制时长（分钟） */
+export const BADTITLE_MINUTES = 10;
+
+/** 给某成员叠加「强制头衔」到期时间（同头衔生效中再使用 → 时长叠加），返回到期时间（UTC 字符串） */
+export async function addForcedTitle(env: Env, guildId: string, userId: string, roleId: string, minutes: number = BADTITLE_MINUTES): Promise<{ expiresAt: string }> {
+  const cur = await env.DB
+    .prepare("SELECT role_id, expires_at, pre_equipped FROM forced_titles WHERE guild_id = ? AND user_id = ? AND expires_at > datetime('now')")
+    .bind(guildId, userId)
+    .first<{ role_id: string; expires_at: string; pre_equipped: number }>();
+  // 换了一种强制头衔（屎盆子 / 牛奶碗互相覆盖）：先把旧的头衔身份组摘掉
+  if (cur && cur.role_id !== roleId && env.BOT_TOKEN) {
+    try {
+      await removeMemberRole(env.BOT_TOKEN, guildId, userId, cur.role_id);
+    } catch (e) {
+      console.error('[forced-title] remove overridden title error', e);
+    }
+    // 旧强制头衔不是目标原本就在穿戴的 → 把被同步误标成“穿戴中”的荣誉柜条目恢复为未穿戴
+    if (!Number(cur.pre_equipped || 0)) {
+      await env.DB.prepare("UPDATE seniority_wardrobe SET status = 'OWNED', updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND role_id = ? AND status = 'EQUIPPED'").bind(guildId, userId, cur.role_id).run().catch(() => null);
+    }
+  }
+  // 记录扣头衔之前该角色是否本来就在荣誉柜里穿戴中：到期时只有这种情况才保留身份组
+  let preEquipped = 0;
+  if (cur && cur.role_id === roleId) {
+    preEquipped = Number(cur.pre_equipped || 0);
+  } else {
+    const eq = await env.DB
+      .prepare("SELECT 1 AS x FROM seniority_wardrobe WHERE guild_id = ? AND user_id = ? AND role_id = ? AND status = 'EQUIPPED' AND (expires_at IS NULL OR expires_at > datetime('now')) LIMIT 1")
+      .bind(guildId, userId, roleId)
+      .first<{ x: number }>();
+    preEquipped = eq ? 1 : 0;
+  }
+  const expiresAt = cur && cur.role_id === roleId ? addMinutesUtc(cur.expires_at, minutes) : addMinutesUtc(null, minutes);
+  await env.DB
+    .prepare(
+      "INSERT INTO forced_titles (guild_id, user_id, role_id, expires_at, pre_equipped, updated_at) VALUES (?, ?, ?, ?, ?, datetime('now')) " +
+        "ON CONFLICT(guild_id, user_id) DO UPDATE SET role_id = excluded.role_id, expires_at = excluded.expires_at, pre_equipped = excluded.pre_equipped, updated_at = datetime('now')"
+    )
+    .bind(guildId, userId, roleId, expiresAt, preEquipped)
+    .run();
+  return { expiresAt };
+}
+
+/** 该身份组当前是否处于「屎盆子」生效中（生效期间荣誉柜的脱下 / 换穿 / 到期清理都不能摘掉它） */
+export async function isForcedTitleActive(db: D1Database, guildId: string, userId: string, roleId: string): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT 1 AS x FROM forced_titles WHERE guild_id = ? AND user_id = ? AND role_id = ? AND expires_at > datetime('now') LIMIT 1")
+    .bind(guildId, userId, roleId)
+    .first<{ x: number }>();
+  return !!row;
+}
+
+/** Cron：屎盆子 / 牛奶碗头衔到期 → 自动移除该身份组（原本就在穿戴、或有有效授予记录的保留） */
+export async function processDueForcedTitles(env: Env): Promise<{ processed: number }> {
+  if (!env.GUILD_ID) return { processed: 0 };
+  const rows = await env.DB
+    .prepare("SELECT user_id, role_id, pre_equipped FROM forced_titles WHERE guild_id = ? AND expires_at <= datetime('now')")
+    .bind(env.GUILD_ID)
+    .all<{ user_id: string; role_id: string; pre_equipped: number }>();
+  let n = 0;
+  for (const r of rows.results ?? []) {
+    // 有效授予记录：该身份组是成员本来就有的（不是屎盆子/牛奶碗临时扣上的）→ 保留
+    const g = await env.DB
+      .prepare("SELECT 1 AS x FROM seniority_grants WHERE guild_id = ? AND user_id = ? AND role_id = ? AND status = 'ACTIVE' AND (expires_at IS NULL OR expires_at > datetime('now')) LIMIT 1")
+      .bind(env.GUILD_ID, r.user_id, r.role_id)
+      .first<{ x: number }>();
+    let keep = !!g;
+    if (!keep && Number(r.pre_equipped || 0) === 1) {
+      // 扣头衔之前本来就在荣誉柜里穿戴这个身份组：保持穿戴
+      const w = await env.DB
+        .prepare("SELECT 1 AS x FROM seniority_wardrobe WHERE guild_id = ? AND user_id = ? AND role_id = ? AND status = 'EQUIPPED' AND (expires_at IS NULL OR expires_at > datetime('now')) LIMIT 1")
+        .bind(env.GUILD_ID, r.user_id, r.role_id)
+        .first<{ x: number }>();
+      keep = !!w;
+    }
+    if (!keep) {
+      let removedOk = false;
+      if (env.BOT_TOKEN) {
+        try {
+          const rr = await removeMemberRole(env.BOT_TOKEN, env.GUILD_ID, r.user_id, r.role_id);
+          removedOk = rr.ok || rr.status === 404;
+          if (!removedOk) console.error('[forced-title] remove rejected', rr.status, r.user_id, r.role_id);
+        } catch (e) {
+          console.error('[forced-title] remove expired title error', e);
+        }
+      }
+      // 荣誉柜同角色条目若是被“同步”误标成穿戴中，恢复为未穿戴（道具本身还在荣誉柜里）
+      await env.DB.prepare("UPDATE seniority_wardrobe SET status = 'OWNED', updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND role_id = ? AND status = 'EQUIPPED'").bind(env.GUILD_ID, r.user_id, r.role_id).run().catch(() => null);
+      if (!removedOk) {
+        // 移除失败（网络 / 限流 / 权限 / 角色层级等）：标记为必须移除并保留记录，下个定时任务继续重试
+        await env.DB.prepare("UPDATE forced_titles SET pre_equipped = 0, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?").bind(env.GUILD_ID, r.user_id).run().catch(() => null);
+        continue;
+      }
+    }
+    await env.DB.prepare('DELETE FROM forced_titles WHERE guild_id = ? AND user_id = ?').bind(env.GUILD_ID, r.user_id).run();
+    n++;
+  }
+  if (n > 0) console.log(`[forced-title] expired ${n}`);
+  // 一次性清理：修复之前因荣誉柜同角色条目（未实际穿戴/仅被同步成穿戴中）而保留身份组的历史遗留
+  await cleanupForcedTitleLeftovers(env).catch((e) => console.error('[forced-title] cleanup error', e));
+  return { processed: n };
+}
+
+/** 一次性清理历史遗留：强制头衔到期后因荣誉柜同角色条目（未实际穿戴）被保留的身份组；标记写入 bot_config 后不再重复跑 */
+async function cleanupForcedTitleLeftovers(env: Env): Promise<void> {
+  if (!env.GUILD_ID || !env.BOT_TOKEN) return;
+  const done = await env.DB.prepare("SELECT value FROM bot_config WHERE key = 'forced_title_cleanup_v1'").first<{ value: string }>();
+  if (done?.value === 'done') return;
+  const cfg = await env.DB.prepare("SELECT key, value FROM bot_config WHERE key IN ('bad_title_role_id', 'milk_title_role_id')").all<{ key: string; value: string }>();
+  const roleIds = (cfg.results ?? []).map((r) => String(r.value || '').trim()).filter((v) => /^\d{6,25}$/.test(v));
+  if (!roleIds.length) return;
+  let removed = 0;
+  for (const roleId of roleIds) {
+    // 候选：荣誉柜里有该角色未穿戴 / 穿戴中条目的人 + 今天功能上线后被更新过的条目（可能被同步误标或刚过期）
+    const rows = await env.DB
+      .prepare("SELECT DISTINCT user_id FROM seniority_wardrobe WHERE guild_id = ? AND role_id = ? AND (status IN ('OWNED','EQUIPPED') OR updated_at >= '2026-12-15 11:55:00')")
+      .bind(env.GUILD_ID, roleId)
+      .all<{ user_id: string }>();
+    for (const row of rows.results ?? []) {
+      const uid = String(row.user_id);
+      // 强制头衔仍在生效的成员：交给正常到期流程
+      if (await isForcedTitleActive(env.DB, env.GUILD_ID, uid, roleId)) continue;
+      // 有效授予记录属于本人：不动
+      const g = await env.DB
+        .prepare("SELECT 1 AS x FROM seniority_grants WHERE guild_id = ? AND user_id = ? AND role_id = ? AND status = 'ACTIVE' AND (expires_at IS NULL OR expires_at > datetime('now')) LIMIT 1")
+        .bind(env.GUILD_ID, uid, roleId)
+        .first<{ x: number }>();
+      if (g) continue;
+      // 该条目在今天功能上线前已是正常穿戴中：尊重原穿戴，不动
+      const pre = await env.DB
+        .prepare("SELECT 1 AS x FROM seniority_wardrobe WHERE guild_id = ? AND user_id = ? AND role_id = ? AND status = 'EQUIPPED' AND updated_at < '2026-12-15 11:55:00' AND (expires_at IS NULL OR expires_at > datetime('now')) LIMIT 1")
+        .bind(env.GUILD_ID, uid, roleId)
+        .first<{ x: number }>();
+      if (pre) continue;
+      const roles = await getMemberRoles(env.BOT_TOKEN, env.GUILD_ID, uid).catch(() => null);
+      if (!roles || !roles.has(roleId)) continue;
+      const rr = await removeMemberRole(env.BOT_TOKEN, env.GUILD_ID, uid, roleId);
+      if (rr.ok || rr.status === 404) removed++;
+      await env.DB.prepare("UPDATE seniority_wardrobe SET status = 'OWNED', updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND role_id = ? AND status = 'EQUIPPED'").bind(env.GUILD_ID, uid, roleId).run().catch(() => null);
+    }
+  }
+  await env.DB.prepare("INSERT INTO bot_config (key, value, updated_at) VALUES ('forced_title_cleanup_v1', 'done', datetime('now')) ON CONFLICT(key) DO UPDATE SET value = 'done', updated_at = datetime('now')").run();
+  console.log('[forced-title] cleanup leftovers done, removed =', removed);
+}
+
+/** 该用户是否还以「永久」形式拥有这个身份组（永久柜内条目 / 永久授予记录） */
+async function hasPermanentRoleSource(
+  db: D1Database,
+  guildId: string,
+  userId: string,
+  roleId: string,
+  excludeWardrobeId?: number
+): Promise<boolean> {
+  const w = await db
+    .prepare(
+      "SELECT 1 AS x FROM seniority_wardrobe WHERE guild_id = ? AND user_id = ? AND role_id = ? AND status IN ('OWNED','EQUIPPED') AND duration_minutes IS NULL AND expires_at IS NULL AND id <> ? LIMIT 1"
+    )
+    .bind(guildId, userId, roleId, excludeWardrobeId ?? -1)
+    .first<{ x: number }>();
+  if (w) return true;
+  const g = await db
+    .prepare(
+      "SELECT 1 AS x FROM seniority_grants WHERE guild_id = ? AND user_id = ? AND role_id = ? AND status = 'ACTIVE' AND expires_at IS NULL LIMIT 1"
+    )
+    .bind(guildId, userId, roleId)
+    .first<{ x: number }>();
+  return !!g;
+}
 /** Cron：过期条目移除；若正在穿戴则从 Discord 移除该身份组 */
 export async function processDueWardrobe(env: Env): Promise<{ processed: number }> {
   if (!env.GUILD_ID) return { processed: 0 };
   const rows = await env.DB.prepare("SELECT * FROM seniority_wardrobe WHERE guild_id = ? AND status IN ('OWNED','EQUIPPED') AND expires_at IS NOT NULL AND expires_at <= datetime('now')").bind(env.GUILD_ID).all<WardrobeItem>();
   let n = 0;
   for (const w of rows.results ?? []) {
-    if (w.status === 'EQUIPPED' && env.BOT_TOKEN) {
-      try { await removeMemberRole(env.BOT_TOKEN, env.GUILD_ID, w.user_id, w.role_id); } catch (e) { console.error('[wardrobe] remove expired role error', e); }
+    // 同一身份组若还有其他永久来源（永久柜内条目 / 永久授予记录），只失效本条，不摘角色
+    const keep = await hasPermanentRoleSource(env.DB, env.GUILD_ID, w.user_id, w.role_id, w.id);
+    if (w.status === 'EQUIPPED' && env.BOT_TOKEN && !keep) {
+      // 屎盆子头衔生效中：荣誉柜到期清理也不能摘掉它（等强制头衔到期后由 processDueForcedTitles 处理）
+      if (!(await isForcedTitleActive(env.DB, env.GUILD_ID, w.user_id, w.role_id))) {
+        try { await removeMemberRole(env.BOT_TOKEN, env.GUILD_ID, w.user_id, w.role_id); } catch (e) { console.error('[wardrobe] remove expired role error', e); }
+      }
     }
     await env.DB.prepare("UPDATE seniority_wardrobe SET status = 'EXPIRED', updated_at = datetime('now') WHERE id = ?").bind(w.id).run();
     n++;
@@ -1085,6 +1641,14 @@ export async function listModeratorPerms(db: D1Database, guildId: string): Promi
 }
 
 // ---------------- 红包（拼手气） ----------------
+
+/** 红包鸡屎位身份组时长（分钟），没配返回 null 表示永久 */
+async function jishiMinutesOf(env: Env, guildId: string): Promise<number | null> {
+  const cfg = await getSeniorityConfig(env.DB, guildId);
+  const m = Number(cfg.rp_jishi_duration_minutes || 0);
+  return m > 0 ? m : null;
+}
+
 export interface RedPacket {
   id: number;
   guild_id: string;
@@ -1100,6 +1664,10 @@ export interface RedPacket {
   message_id: string | null;
   channel_id: string | null;
   created_at: string;
+  /** 是否塞了 1 斤鸡屎（中奖者拿鸡屎 + 限时身份组，不得资历） */
+  has_jishi: number;
+  /** 鸡屎被谁抽走（空=还没抽到） */
+  jishi_taken_by: string | null;
 }
 
 function rand01(): number {
@@ -1128,54 +1696,177 @@ export async function createRedPacket(
   amount: number,
   remark: string,
   day: string,
-  cfg: SeniorityConfig
+  cfg: SeniorityConfig,
+  unlimitedDaily = false,
+  withJishi = false
 ): Promise<{ ok: boolean; message: string; id?: number }> {
   if (cfg.red_packet_enabled !== 1) return { ok: false, message: '红包系统未启用' };
-  const maxCount = Math.max(1, Math.min(99, cfg.red_packet_max_count || 99));
+  // 所有者（服务器 owner）不受个数上限与每日上限限制，最多 999 个
+  const maxCount = unlimitedDaily ? 999 : Math.max(1, Math.min(99, cfg.red_packet_max_count || 99));
   const maxAmount = Math.max(1, Math.min(1000, cfg.red_packet_max_amount || 1000));
-  if (!Number.isInteger(count) || count < 1 || count > maxCount) return { ok: false, message: `红包个数须为 1-${maxCount} 的整数` };
+  if (!Number.isInteger(count) || count < 1 || count > maxCount) {
+    return { ok: false, message: unlimitedDaily ? `红包个数最多 ${maxCount} 个` : `红包个数须为 1-${maxCount} 的整数` };
+  }
   if (!Number.isInteger(amount) || amount < 1 || amount > maxAmount) return { ok: false, message: `红包金额须为 1-${maxAmount} 的整数` };
   if (amount < count) return { ok: false, message: '金额不能小于个数（每人至少领 1 资历）' };
+  // 塞鸡屎：必须配好身份组与时长，且发红包的人要有 1 斤鸡屎
+  if (withJishi) {
+    if (!cfg.rp_jishi_role_id || !(cfg.rp_jishi_duration_minutes > 0)) {
+      return { ok: false, message: '后台还没配置红包鸡屎身份组或时长，暂时不能塞鸡屎' };
+    }
+    const shit = await getChickenShit(env, guildId, senderId);
+    if (shit < 1) return { ok: false, message: `鸡屎不足：塞鸡屎需要 1 斤，你当前 ${formatJin(shit)} 斤` };
+  }
   const daily = cfg.red_packet_daily_limit || 0;
-  if (daily > 0) {
+  if (daily > 0 && !unlimitedDaily) {
     const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM seniority_red_packets WHERE guild_id = ? AND sender_id = ? AND day = ?').bind(guildId, senderId, day).first<{ n: number }>();
     if (Number(row?.n ?? 0) >= daily) return { ok: false, message: `今天最多发 ${daily} 个红包` };
   }
   const d = await debit(env.DB, guildId, senderId, amount, `发红包（${count} 个）`, 'REDPACKET', null);
   if (!d.ok) return { ok: false, message: `资历不足，发这个红包需要 ${amount} 资历` };
+  if (withJishi) {
+    const left = await addChickenShit(env, guildId, senderId, -1, '发红包塞鸡屎');
+    if (left < 0) return { ok: false, message: '鸡屎不足，未能扣掉 1 斤' };
+  }
   const res = await env.DB
-    .prepare("INSERT INTO seniority_red_packets (guild_id, sender_id, sender_name, remark, total_count, total_amount, remaining_count, remaining_amount, status, day) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)")
-    .bind(guildId, senderId, senderName, remark, count, amount, count, amount, day)
+    .prepare("INSERT INTO seniority_red_packets (guild_id, sender_id, sender_name, remark, total_count, total_amount, remaining_count, remaining_amount, status, day, has_jishi) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)")
+    .bind(guildId, senderId, senderName, remark, count, amount, count, amount, day, withJishi ? 1 : 0)
     .run();
   return { ok: true, message: 'ok', id: Number((res.meta as { last_row_id?: number }).last_row_id ?? 0) };
 }
 
-export async function grabRedPacket(env: Env, guildId: string, userId: string, packetId: number): Promise<{ ok: boolean; message: string; amount?: number; remaining?: number }> {
-  const p = await getRedPacket(env.DB, guildId, packetId);
-  if (!p) return { ok: false, message: '红包不存在' };
-  if (p.status !== 'OPEN' || p.remaining_count <= 0) return { ok: false, message: '手慢了，红包已抢完' };
-  if (p.sender_id === userId) return { ok: false, message: '不能抢自己发的红包' };
-  const cnt = p.remaining_count;
-  const rem = p.remaining_amount;
-  const amount = cnt <= 1 ? rem : 1 + Math.floor(rand01() * Math.max(1, rem - (cnt - 1)));
-  const ins = await env.DB
-    .prepare('INSERT OR IGNORE INTO seniority_red_packet_claims (packet_id, user_id, amount) VALUES (?, ?, ?)')
-    .bind(packetId, userId, amount)
-    .run();
-  if (((ins.meta as { changes?: number }).changes ?? 0) === 0) return { ok: false, message: '你已经抢过这个红包了' };
-  const upd = await env.DB
-    .prepare('UPDATE seniority_red_packets SET remaining_count = remaining_count - 1, remaining_amount = remaining_amount - ? WHERE id = ? AND remaining_count >= 1 AND remaining_amount >= ?')
-    .bind(amount, packetId, amount)
-    .run();
-  if (((upd.meta as { changes?: number }).changes ?? 0) === 0) {
-    await env.DB.prepare('DELETE FROM seniority_red_packet_claims WHERE packet_id = ? AND user_id = ?').bind(packetId, userId).run();
-    return { ok: false, message: '手慢了，红包已抢完' };
+export async function grabRedPacket(env: Env, guildId: string, userId: string, packetId: number): Promise<{ ok: boolean; message: string; amount?: number; remaining?: number; jishi?: boolean; roleId?: string; jishiTotal?: number }> {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const p = await getRedPacket(env.DB, guildId, packetId);
+    if (!p) return { ok: false, message: '红包不存在' };
+    if (p.status !== 'OPEN' || p.remaining_count <= 0) return { ok: false, message: '手慢了，红包已抢完' };
+    if (p.sender_id === userId) return { ok: false, message: '不能抢自己发的红包' };
+    const cnt = Number(p.remaining_count);
+    const rem = Number(p.remaining_amount);
+    // 必须给剩下的人各留 1 个：本次最多拿 rem-(cnt-1)
+    const maxTake = rem - (cnt - 1);
+    if (maxTake < 1) return { ok: false, message: '手慢了，红包已抢完' };
+    // 塞了鸡屎的红包：每个剩余名额有 1/剩余人数 的概率抽到鸡屎位（整体均匀分布，且一定有人拿到）。
+    // 抽中的人不得资历，改拿 1 斤鸡屎 + 限时身份组。
+    const isJishi = Number(p.has_jishi ?? 0) === 1 && !p.jishi_taken_by && rand01() < 1 / cnt;
+    // 二倍均值法（微信拼手气同款）：人均 = 剩余 / 剩余人数，本次上限 = 人均 × 2（且不超过 maxTake）。
+    // 最后一个人直接拿走全部余额，保证 sum(领取) === total_amount。
+    let take: number;
+    if (isJishi) {
+      take = 0;
+    } else if (cnt <= 1) {
+      take = rem;
+    } else {
+      const avg = rem / cnt;
+      const cap = Math.max(1, Math.min(Math.floor(avg * 2), maxTake));
+      take = Math.max(1, Math.min(1 + Math.floor(rand01() * cap), cap, maxTake));
+    }
+    const ins = await env.DB
+      .prepare('INSERT OR IGNORE INTO seniority_red_packet_claims (packet_id, user_id, amount) VALUES (?, ?, ?)')
+      .bind(packetId, userId, take)
+      .run();
+    if (((ins.meta as { changes?: number }).changes ?? 0) === 0) return { ok: false, message: '你已经抢过这个红包了' };
+    // 并发守卫必须钉在读到的「快照」上：remaining_count / remaining_amount 任何一个被别人的请求改过，
+    // 本次就作废重来。只校验「还够分」是不够的——10 个人同时点，每人各自按旧快照分一份，
+    // 张数会被扣光但金额还剩一堆（线上出现过 200 元 2 个红包，两人领走 176、余额 24 蒸发）。
+    const upd = isJishi
+      ? await env.DB
+          .prepare(
+            'UPDATE seniority_red_packets SET remaining_count = remaining_count - 1, jishi_taken_by = ?' +
+              ' WHERE id = ? AND remaining_count = ? AND remaining_amount = ? AND remaining_count >= 1 AND jishi_taken_by IS NULL AND remaining_amount >= remaining_count - 1'
+          )
+          .bind(userId, packetId, cnt, rem)
+          .run()
+      : await env.DB
+          .prepare(
+            'UPDATE seniority_red_packets SET remaining_count = remaining_count - 1, remaining_amount = remaining_amount - ?' +
+              ' WHERE id = ? AND remaining_count = ? AND remaining_amount = ? AND remaining_count >= 1 AND remaining_amount - ? >= remaining_count - 1'
+          )
+          .bind(take, packetId, cnt, rem, take)
+          .run();
+    if (((upd.meta as { changes?: number }).changes ?? 0) === 0) {
+      await env.DB.prepare('DELETE FROM seniority_red_packet_claims WHERE packet_id = ? AND user_id = ?').bind(packetId, userId).run();
+      continue; // 快照过期，重读后按新余额重新分
+    }
+    if (isJishi) {
+      // 鸡屎位：这 1 斤在发红包时就已扣掉并销毁；中奖者按后台配置拿奖励鸡屎（默认 0.5 斤）+ 限时身份组
+      const jishiCfg = await getSeniorityConfig(env.DB, guildId);
+      const reward = Math.max(0, Number(jishiCfg.rp_jishi_reward || 0));
+      let jishiTotal = 0;
+      if (reward > 0) {
+        try {
+          jishiTotal = await addChickenShit(env, guildId, userId, reward, '红包鸡屎奖励');
+        } catch (e) {
+          console.error('[redpacket] jishi reward failed', e);
+        }
+      }
+      const roleId = String(jishiCfg.rp_jishi_role_id || '');
+      let roleOk = false;
+      if (roleId) {
+        try {
+          const r = await applyRoleGrant(env, guildId, userId, roleId, await jishiMinutesOf(env, guildId), 'REDPACKET_JISHI');
+          roleOk = r.ok;
+        } catch (e) {
+          console.error('[redpacket] jishi role failed', e);
+        }
+      }
+      await env.DB.prepare("UPDATE seniority_red_packet_claims SET amount = 0 WHERE packet_id = ? AND user_id = ?").bind(packetId, userId).run();
+      const afterJ = await env.DB
+        .prepare('SELECT remaining_count, remaining_amount FROM seniority_red_packets WHERE id = ?')
+        .bind(packetId)
+        .first<{ remaining_count: number; remaining_amount: number }>();
+      const leftCntJ = Number(afterJ?.remaining_count ?? 0);
+      const leftAmtJ = Number(afterJ?.remaining_amount ?? 0);
+      if (leftCntJ <= 0) {
+        // 收尾：鸡屎位不需要发资历，剩余金额退回发红包的人
+        if (leftAmtJ > 0) {
+          const give = await env.DB
+            .prepare('UPDATE seniority_red_packets SET remaining_amount = remaining_amount - ? WHERE id = ? AND remaining_amount >= ?')
+            .bind(leftAmtJ, packetId, leftAmtJ)
+            .run();
+          if (((give.meta as { changes?: number }).changes ?? 0) === 1) {
+            await refund(env.DB, guildId, p.sender_id, leftAmtJ, `红包鸡屎位剩余退款：${p.remark}`.slice(0, 60), 'REDPACKET', String(packetId)).catch(() => null);
+          }
+        }
+        await env.DB.prepare("UPDATE seniority_red_packets SET status = 'DONE' WHERE id = ?").bind(packetId).run();
+      }
+      return { ok: true, message: 'jishi', amount: 0, remaining: Math.max(0, leftCntJ), jishi: true, roleId: roleOk ? roleId : undefined, jishiTotal };
+    }
+    try {
+      await earn(env.DB, guildId, userId, take, `抢红包：${p.remark}`.slice(0, 60), 'REDPACKET', String(packetId));
+    } catch (e) {
+      // 入账失败就把红包恢复原样，避免「钱扣了但没到账」
+      await env.DB
+        .prepare('UPDATE seniority_red_packets SET remaining_count = remaining_count + 1, remaining_amount = remaining_amount + ? WHERE id = ?')
+        .bind(take, packetId)
+        .run();
+      await env.DB.prepare('DELETE FROM seniority_red_packet_claims WHERE packet_id = ? AND user_id = ?').bind(packetId, userId).run();
+      console.error('[redpacket] earn failed', e);
+      return { ok: false, message: '领取失败，请再点一次' };
+    }
+    // 收尾：张数领完后若还有零头（历史数据或极端并发），补给本次领取者，绝不让金额蒸发
+    const after = await env.DB
+      .prepare('SELECT remaining_count, remaining_amount FROM seniority_red_packets WHERE id = ?')
+      .bind(packetId)
+      .first<{ remaining_count: number; remaining_amount: number }>();
+    const leftCnt = Number(after?.remaining_count ?? 0);
+    let bonus = 0;
+    const leftAmt = Number(after?.remaining_amount ?? 0);
+    if (leftCnt <= 0 && leftAmt > 0) {
+      const give = await env.DB
+        .prepare('UPDATE seniority_red_packets SET remaining_amount = remaining_amount - ? WHERE id = ? AND remaining_amount >= ?')
+        .bind(leftAmt, packetId, leftAmt)
+        .run();
+      if (((give.meta as { changes?: number }).changes ?? 0) === 1) {
+        await env.DB.prepare('UPDATE seniority_red_packet_claims SET amount = amount + ? WHERE packet_id = ? AND user_id = ?').bind(leftAmt, packetId, userId).run();
+        await earn(env.DB, guildId, userId, leftAmt, `抢红包零头：${p.remark}`.slice(0, 60), 'REDPACKET', String(packetId)).catch(() => null);
+        bonus = leftAmt;
+      }
+    }
+    if (leftCnt <= 0) await env.DB.prepare("UPDATE seniority_red_packets SET status = 'DONE' WHERE id = ?").bind(packetId).run();
+    return { ok: true, message: 'ok', amount: take + bonus, remaining: Math.max(0, leftCnt) };
   }
-  await earn(env.DB, guildId, userId, amount, `抢红包：${p.remark}`.slice(0, 60), 'REDPACKET', String(packetId));
-  const left = await env.DB.prepare('SELECT remaining_count FROM seniority_red_packets WHERE id = ?').bind(packetId).first<{ remaining_count: number }>();
-  const remaining = Number(left?.remaining_count ?? 0);
-  if (remaining <= 0) await env.DB.prepare("UPDATE seniority_red_packets SET status = 'DONE' WHERE id = ?").bind(packetId).run();
-  return { ok: true, message: 'ok', amount, remaining };
+  return { ok: false, message: '太多人同时抢了，再点一次' };
 }
 
 export async function listRedPacketClaims(db: D1Database, packetId: number): Promise<Array<{ user_id: string; amount: number }>> {
@@ -1241,6 +1932,19 @@ export async function processDueSeniorityGrants(env: Env): Promise<{ processed: 
   let processed = 0;
   for (const g of rows.results ?? []) {
     try {
+      // 该用户身上若还有同角色的永久台账（或永久衣柜条目），到期只清这一行，不能把角色拔掉
+      const perm = await env.DB
+        .prepare(
+          "SELECT 1 AS ok FROM seniority_grants WHERE guild_id = ? AND user_id = ? AND role_id = ? AND status = 'ACTIVE' AND expires_at IS NULL" +
+            " UNION SELECT 1 FROM seniority_wardrobe WHERE guild_id = ? AND user_id = ? AND role_id = ? AND status IN ('OWNED','EQUIPPED') AND expires_at IS NULL LIMIT 1",
+        )
+        .bind(env.GUILD_ID, g.user_id, g.role_id, env.GUILD_ID, g.user_id, g.role_id)
+        .first<{ ok: number }>();
+      if (perm) {
+        await env.DB.prepare("UPDATE seniority_grants SET status = 'EXPIRED' WHERE id = ?").bind(g.id).run();
+        processed++;
+        continue;
+      }
       const r = await removeMemberRole(env.BOT_TOKEN, env.GUILD_ID, g.user_id, g.role_id);
       // 404：成员/角色已不存在，视为已移除
       if (r.ok || r.status === 404) {

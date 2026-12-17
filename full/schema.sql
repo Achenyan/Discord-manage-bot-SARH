@@ -229,6 +229,7 @@ CREATE TABLE IF NOT EXISTS seniority_shop_items (
   settle_text      TEXT NOT NULL DEFAULT '',
   card_days        INTEGER NOT NULL DEFAULT 0,
   restock_to       INTEGER NOT NULL DEFAULT 0,
+  limit_reset_hours INTEGER NOT NULL DEFAULT 0,
   created_at       TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_seniority_shop_items_guild_sort ON seniority_shop_items(guild_id, sort_order, id);
@@ -400,17 +401,58 @@ CREATE TABLE IF NOT EXISTS seniority_moderator_perms (
   PRIMARY KEY (guild_id, discord_id)
 );
 
--- 股票走势点（seq 0 = 地平线基准 10）
+-- 股票走势点（seq 0 = 地平线基准 10；symbol='MAIN' 为大盘）
 CREATE TABLE IF NOT EXISTS stock_points (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   guild_id   TEXT NOT NULL,
+  symbol     TEXT NOT NULL DEFAULT 'MAIN',
   seq        INTEGER NOT NULL,
   value      REAL    NOT NULL,
   delta      REAL    NOT NULL DEFAULT 0,
   created_at TEXT    NOT NULL DEFAULT (datetime('now')),
-  UNIQUE (guild_id, seq)
+  UNIQUE (guild_id, symbol, seq)
 );
-CREATE INDEX IF NOT EXISTS idx_stock_points ON stock_points(guild_id, seq);
+CREATE INDEX IF NOT EXISTS idx_stock_points ON stock_points(guild_id, symbol, seq);
+CREATE INDEX IF NOT EXISTS idx_stock_points_symbol ON stock_points(guild_id, symbol, seq);
+
+-- 板块股（联动热度机器人）
+CREATE TABLE IF NOT EXISTS stock_sectors (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id       TEXT NOT NULL,
+  symbol         TEXT NOT NULL,
+  name           TEXT NOT NULL,
+  enabled        INTEGER NOT NULL DEFAULT 1,
+  base_price     REAL NOT NULL DEFAULT 10,
+  factor         REAL NOT NULL DEFAULT 1,
+  window_minutes INTEGER NOT NULL DEFAULT 30,
+  max_step_pct   REAL NOT NULL DEFAULT 5,
+  round_qty_limit INTEGER NOT NULL DEFAULT 0,
+  exposure_cap   INTEGER NOT NULL DEFAULT 0,
+  created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (guild_id, symbol)
+);
+CREATE TABLE IF NOT EXISTS stock_sector_map (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id   TEXT NOT NULL,
+  symbol     TEXT NOT NULL,
+  match_type TEXT NOT NULL,
+  pattern    TEXT NOT NULL,
+  UNIQUE (guild_id, symbol, match_type, pattern)
+);
+CREATE TABLE IF NOT EXISTS stock_sector_stats (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id     TEXT NOT NULL,
+  symbol       TEXT NOT NULL,
+  bucket_start INTEGER NOT NULL,
+  posts        INTEGER NOT NULL DEFAULT 0,
+  replies      INTEGER NOT NULL DEFAULT 0,
+  info         REAL NOT NULL DEFAULT 0,
+  delta        REAL NOT NULL DEFAULT 0,
+  price        REAL NOT NULL,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (guild_id, symbol, bucket_start)
+);
+CREATE INDEX IF NOT EXISTS idx_stock_sector_stats ON stock_sector_stats(guild_id, symbol, bucket_start DESC);
 
 -- 股票配置（手续费比例，单位百分比）
 CREATE TABLE IF NOT EXISTS stock_config (
@@ -420,10 +462,21 @@ CREATE TABLE IF NOT EXISTS stock_config (
   short_fee_lt3 INTEGER NOT NULL DEFAULT 10,
   short_fee_3_10 INTEGER NOT NULL DEFAULT 7,
   short_fee_gt10 INTEGER NOT NULL DEFAULT 5,
+  lev_min REAL NOT NULL DEFAULT 1,
+  lev_max REAL NOT NULL DEFAULT 10,
   bet_settle_moves INTEGER NOT NULL DEFAULT 3,
   bet_payout_multiplier INTEGER NOT NULL DEFAULT 2,
   bet_min INTEGER NOT NULL DEFAULT 10,
   bet_max INTEGER NOT NULL DEFAULT 1000,
+  broadcast_channel_id TEXT NOT NULL DEFAULT '',
+  main_round_qty_limit INTEGER NOT NULL DEFAULT 5,
+  exposure_cap_main INTEGER NOT NULL DEFAULT 0,
+  exposure_cap_sector INTEGER NOT NULL DEFAULT 0,
+  exposure_cap_ratio INTEGER NOT NULL DEFAULT 0,
+  exposure_float_base INTEGER NOT NULL DEFAULT 0,
+  short_exposure_cap INTEGER NOT NULL DEFAULT 0,
+  sector_round_qty_limit INTEGER NOT NULL DEFAULT 0,
+  stock_tax_config TEXT NOT NULL DEFAULT '',
   updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -435,6 +488,8 @@ CREATE TABLE IF NOT EXISTS stock_shorts (
   quantity         INTEGER NOT NULL,
   open_price       REAL NOT NULL,
   margin_remaining REAL NOT NULL,
+  leverage         REAL NOT NULL DEFAULT 1,
+  symbol           TEXT NOT NULL DEFAULT 'MAIN',
   status           TEXT NOT NULL DEFAULT 'OPEN',
   opened_at        TEXT NOT NULL DEFAULT (datetime('now')),
   closed_at        TEXT
@@ -447,6 +502,7 @@ CREATE TABLE IF NOT EXISTS stock_bets (
   guild_id    TEXT NOT NULL,
   bettor_id   TEXT NOT NULL,
   target_id   TEXT NOT NULL,
+  symbol      TEXT NOT NULL DEFAULT 'MAIN',
   amount      INTEGER NOT NULL,
   created_seq INTEGER NOT NULL,
   settle_seq  INTEGER NOT NULL,
@@ -470,13 +526,15 @@ CREATE TABLE IF NOT EXISTS stock_news (
 );
 CREATE INDEX IF NOT EXISTS idx_stock_news ON stock_news(guild_id, id DESC);
 
--- 资历证券持仓（股票建仓/结算）
+-- 资历证券持仓（股票建仓/结算；symbol='MAIN' 为大盘）
 CREATE TABLE IF NOT EXISTS stock_holdings (
   guild_id   TEXT NOT NULL,
   user_id    TEXT NOT NULL,
+  symbol     TEXT NOT NULL DEFAULT 'MAIN',
   quantity   INTEGER NOT NULL DEFAULT 0,
+  avg_cost   REAL NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-  PRIMARY KEY (guild_id, user_id)
+  PRIMARY KEY (guild_id, user_id, symbol)
 );
 
 -- 红包（拼手气）
@@ -506,3 +564,39 @@ CREATE TABLE IF NOT EXISTS seniority_red_packet_claims (
   UNIQUE (packet_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_rp_claims ON seniority_red_packet_claims(packet_id);
+
+-- 大盘每轮交易额度（每次价格推进之间，建仓 + 结算共用）
+CREATE TABLE IF NOT EXISTS stock_trade_quota (
+  guild_id   TEXT NOT NULL,
+  user_id    TEXT NOT NULL,
+  symbol     TEXT NOT NULL DEFAULT 'MAIN',
+  seq        INTEGER NOT NULL,
+  used       INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (guild_id, user_id, symbol, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_stock_trade_quota_seq ON stock_trade_quota(guild_id, symbol, seq);
+
+-- 已实现盈亏流水（累计税按日 / 周窗口在此表上汇总）
+CREATE TABLE IF NOT EXISTS stock_realized (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id   TEXT NOT NULL,
+  user_id    TEXT NOT NULL,
+  symbol     TEXT NOT NULL DEFAULT 'MAIN',
+  quantity   INTEGER NOT NULL,
+  price      REAL NOT NULL,
+  profit     REAL NOT NULL,
+  tax        INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_stock_realized_user ON stock_realized(guild_id, user_id, created_at);
+
+-- 新货币：鸡屎（斤）
+CREATE TABLE IF NOT EXISTS chicken_shit (
+  guild_id   TEXT NOT NULL,
+  user_id    TEXT NOT NULL,
+  amount     REAL NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (guild_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_chicken_shit_amount ON chicken_shit (guild_id, amount DESC);

@@ -9,8 +9,8 @@
 .gp-ticker:hover .gp-ticker-track { animation-play-state: paused; }
 .gp-ticker-item { display: inline-block; margin: 0 26px; font-size: 13px; color: var(--text); }
 .gp-ticker-item .gp-kind { color: var(--text-dim); margin-right: 8px; }
-.gp-ticker-item .gp-up { color: #b5392b; font-weight: 600; }
-.gp-ticker-item .gp-down { color: #4f7a3a; font-weight: 600; }
+.gp-ticker-item .gp-up { color: var(--up); font-weight: 600; }
+.gp-ticker-item .gp-down { color: var(--down); font-weight: 600; }
 .gp-ticker-item .gp-fee { color: var(--orange); font-weight: 600; }
 .gp-ticker-empty { padding: 0 16px; font-size: 13px; color: var(--text-dim); }
 
@@ -29,7 +29,36 @@
 }
 .gp-stat-label { display: block; font-size: 12px; color: var(--text-dim); margin-bottom: 2px; }
 .gp-stat b { font-size: 20px; color: var(--text); }
-.gp-loading { padding: 40px 16px; text-align: center; color: #c9c9c9; font-size: 13px; }
+.gp-loading { padding: 40px 16px; text-align: center; color: var(--text-dim); font-size: 13px; }
+
+.gp-section-title { font-size: 16px; margin: 20px 0 8px; color: var(--text); }
+.gp-section-hint { font-size: 12px; font-weight: 400; color: var(--text-dim); margin-left: 10px; }
+.gp-sectors { display: flex; flex-wrap: wrap; gap: 10px; }
+.gp-sector {
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 10px 14px; min-width: 150px;
+  display: block; text-align: left; cursor: pointer;
+  font-family: inherit; color: inherit; appearance: none; -webkit-appearance: none;
+  transition: background .12s, border-color .12s, box-shadow .12s;
+}
+.gp-sector:hover { background: var(--bg-hover); border-color: var(--accent); }
+.gp-sector.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--focus-ring); }
+.gp-sector-name { font-size: 13px; color: var(--text-dim); }
+.gp-sector-code { font-size: 11px; opacity: .7; }
+.gp-sector-price { font-size: 18px; font-weight: 600; color: var(--text); margin-top: 2px; }
+.gp-sector-spark { margin-top: 6px; }
+.gp-spark { display: block; }
+.gp-spark-none { font-size: 11px; color: var(--text-dim); }
+
+.gp-chart-head { margin: 14px 0 6px; }
+.gp-chart-head-inner { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.gp-chart-title { font-size: 15px; font-weight: 700; color: var(--text); }
+.gp-back {
+  font-size: 12px; padding: 5px 12px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--bg-card); color: var(--text);
+  cursor: pointer; font-family: inherit;
+}
+.gp-back:hover { background: var(--bg-hover); }
 
 .brand-link {
   font-size: 14px; font-weight: 600; color: var(--accent);
@@ -37,3 +66,44 @@
   border: 1px solid var(--border); background: var(--bg-card);
 }
 .brand-link:hover { background: var(--bg-hover); }
+/* 大盘在上、FS大盘在下，纵向堆叠 */
+.gp-charts { display: grid; grid-template-columns: 1fr; gap: 18px; }
+.gp-chart-col { min-width: 0; }
+/* 每张图下面的现价 / 手续费 */
+.gp-chart-col .gp-stats { margin-top: 8px; }
+.gp-chart-col .form-hint { margin-top: 4px; }
+
+/* 历史新闻浮层 */
+.gp-ticker { cursor: pointer; }
+.gp-news-mask {
+  position: fixed; inset: 0; z-index: 90;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px;
+}
+.gp-news-mask[hidden] { display: none; }
+.gp-news-card {
+  width: min(680px, 100%);
+  max-height: 82vh;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  display: flex; flex-direction: column;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+}
+.gp-news-head {
+  padding: 14px 16px 10px;
+  font-size: 16px; font-weight: 700; color: var(--text);
+  border-bottom: 1px solid var(--border);
+}
+.gp-news-body { padding: 12px 16px; overflow-y: auto; flex: 1; }
+.gp-news-item { padding: 8px 0; border-bottom: 1px dashed var(--border); }
+.gp-news-item:last-child { border-bottom: 0; }
+.gp-news-meta { font-size: 12px; color: var(--text-dim); margin-bottom: 4px; }
+.gp-news-text { font-size: 13px; color: var(--text); white-space: pre-wrap; line-height: 1.6; }
+.gp-news-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 16px; border-top: 1px solid var(--border);
+}
+.gp-news-page { font-size: 12px; color: var(--text-dim); }
+.gp-news-actions { display: flex; gap: 8px; }

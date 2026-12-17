@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title data-ui="meta.title"></title>
+  <link rel="icon" href="./favicon.ico" sizes="any" />
+  <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark"><img id="brandLogo" data-ui-src="brand.logo" data-ui-alt="brand.logoAlt" src="" alt="" /></div>
+        <div>
+          <h1 data-ui="brand.name"></h1>
+          <p data-ui="brand.tagline"></p>
+        </div>
+      </div>
+      <div class="top-stats" id="topStats"></div>
+      <div class="account-box">
+        <button id="offlineToggleBtn" class="btn btn-offline" type="button" hidden></button>
+        <span id="accountName" class="field-note"></span>
+        <a id="discordLoginBtn" class="btn btn-primary" href="/api/auth/login?next=/FSfarm/" data-ui="auth.login"></a>
+        <a id="logoutLink" class="btn btn-ghost" href="/api/auth/logout?next=/FSfarm/" hidden data-ui="auth.logout"></a>
+      </div>
+    </header>
+
+    <nav class="main-tabs" id="mainTabs" data-ui-aria="nav.aria">
+      <button type="button" class="nav-tab is-active" data-view="farm" data-ui="nav.farm"></button>
+      <button type="button" class="nav-tab" data-view="shop" data-ui="nav.shop"></button>
+      <button type="button" class="nav-tab" data-view="visit" data-ui="nav.visit"></button>
+      <button type="button" class="nav-tab" data-view="reland" data-ui="nav.reland"></button>
+      <button type="button" class="nav-tab" id="settingsTabBtn" data-view="settings" hidden data-ui="nav.settings"></button>
+    </nav>
+
+    <main class="main-content">
+      <section id="loginGate" class="panel" hidden>
+        <div class="section-head">
+          <div>
+            <h2 data-ui="auth.gateTitle"></h2>
+            <p class="section-sub" data-ui="auth.gateSubtitle"></p>
+          </div>
+        </div>
+        <p class="detail-line" data-ui="auth.gateHint"></p>
+        <div class="btn-row"><a class="btn btn-primary" href="/api/auth/login?next=/FSfarm/" data-ui="auth.gateLogin"></a></div>
+      </section>
+      <section id="view-farm" class="view-section">
+        <div id="claimArea" hidden></div>
+        <div id="farmArea" hidden>
+          <div class="farm-topline">
+            <div id="weatherBar" class="weather-bar"></div>
+            <button id="refreshFarmBtn" class="btn btn-ghost" type="button" data-ui="farm.refresh"></button>
+          </div>
+          <div id="noticeBox" class="notice-box" hidden></div>
+          <div id="offlineNotice" class="offline-notice" hidden></div>
+          <div class="farm-grid">
+            <aside id="farmCareRail" class="farm-care-rail" hidden></aside>
+            <div class="farm-stage-wrap">
+              <div id="farmStage" class="farm-stage"></div>
+              <div class="farm-legend" data-ui="farm.legend"></div>
+              <div id="farmInventory" class="inventory-strip"></div>
+              <div id="farmExhibit" class="exhibit-panel" hidden></div>
+            </div>
+            <aside id="farmDetail" class="detail-card"></aside>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-shop" class="view-section" hidden>
+        <div class="section-head">
+          <div>
+            <h2 data-ui="shop.title"></h2>
+            <p class="section-sub" data-ui="shop.subtitle"></p>
+          </div>
+          <div class="segmented" id="shopTabs" role="tablist">
+            <button type="button" class="seg-btn is-active" data-category="SEED" data-ui="shop.tabs.SEED"></button>
+            <button type="button" class="seg-btn" data-category="FARM_TOOL" data-ui="shop.tabs.FARM_TOOL"></button>
+            <button type="button" class="seg-btn" data-category="FARM_RECYCLE" data-ui="shop.tabs.FARM_RECYCLE"></button>
+          </div>
+        </div>
+        <div id="shopLandHint" class="land-hint" hidden></div>
+        <div id="shopList" class="shop-grid"></div>
+      </section>
+
+      <section id="view-visit" class="view-section" hidden>
+        <div class="section-head">
+          <div>
+            <h2 data-ui="visit.title"></h2>
+            <p class="section-sub" data-ui="visit.subtitle"></p>
+          </div>
+        </div>
+        <div class="panel visit-start-panel">
+          <div class="visit-controls">
+            <label for="visitTarget" data-ui="visit.targetLabel"></label>
+            <select id="visitTarget"></select>
+            <button id="startVisitBtn" class="btn btn-primary" type="button" data-ui="visit.start"></button>
+            <button id="leaveVisitBtn" class="btn btn-ghost" type="button" hidden data-ui="visit.leave"></button>
+          </div>
+          <p class="hint-line" data-ui="visit.hint"></p>
+        </div>
+        <div id="visitArea" hidden>
+          <div id="visitSummary" class="visit-summary"></div>
+          <div class="farm-grid">
+            <div class="farm-stage-wrap">
+              <div id="visitStage" class="farm-stage"></div>
+              <div class="farm-legend" data-ui="visit.legend"></div>
+            </div>
+            <aside id="visitDetail" class="detail-card"></aside>
+          </div>
+          <div id="visitExhibit" class="exhibit-panel" hidden></div>
+        </div>
+      </section>
+
+      <section id="view-reland" class="view-section" hidden>
+        <div id="relandArea"></div>
+      </section>
+
+      <section id="view-settings" class="view-section" hidden>
+        <div class="section-head">
+          <div>
+            <h2 data-ui="settings.title"></h2>
+            <p class="section-sub" data-ui="settings.subtitle"></p>
+          </div>
+        </div>
+        <div class="settings-grid">
+          <div class="panel">
+            <h3 data-ui="settings.runTitle"></h3>
+            <div class="form-grid">
+              <label><span data-ui="settings.giantPctLabel"></span><input id="setGiantPct" type="number" min="0" max="100" step="0.1" /></label>
+              <label><span data-ui="settings.visitCooldownLabel"></span><span class="field-note" data-ui="settings.visitCooldownNote"></span><input id="setVisitCooldown" type="number" min="0" max="525600" step="1" /></label>
+              <label><span data-ui="settings.weatherRotationLabel"></span><input id="setWeatherRotation" type="number" min="1" max="10080" step="1" /></label>
+            </div>
+            <button id="saveConfigBtn" class="btn btn-primary" type="button" data-ui="settings.save"></button>
+          </div>
+          <div class="panel">
+            <h3 data-ui="settings.weatherTitle"></h3>
+            <div class="weather-config" id="weatherWeights"></div>
+            <div class="inline-actions">
+              <select id="forceWeatherSelect"></select>
+              <button id="forceWeatherBtn" class="btn" type="button" data-ui="settings.forceButton"></button>
+            </div>
+            <p class="field-note" data-ui="settings.forceHint"></p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <div id="modalBackdrop" class="modal" hidden>
+    <div class="modal-card">
+      <h3 id="modalTitle"></h3>
+      <p id="modalText" class="modal-text"></p>
+      <div id="modalInputWrap" hidden><input id="modalInput" type="text" /><select id="modalSelect" class="modal-select" hidden></select></div>
+      <div class="modal-actions">
+        <button id="modalCancelBtn" class="btn btn-ghost" type="button" data-ui="common.cancel"></button>
+        <button id="modalConfirmBtn" class="btn btn-primary" type="button" data-ui="common.confirm"></button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

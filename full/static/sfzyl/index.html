@@ -1,0 +1,1219 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" id="themeColor" content="#F2EDE3">
+<script>
+  // 首屏前先套用上次选择的主题，避免闪白
+  (() => { try { if (localStorage.getItem('native-gradient-role-theme-v1') === 'dark') document.documentElement.setAttribute('data-theme', 'dark'); } catch (err) {} })();
+</script>
+<meta name="description" content="Discord 原生双色渐变身份组简化编辑器，支持两种颜色、原生流动渐变颜色开关与一键复制颜色代码。">
+<title>渐变身份组 | Discord 原生双色编辑</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20fill='%23F2EDE3'/%3E%3Crect%20x='4'%20y='7'%20width='11'%20height='18'%20fill='%23C6502B'/%3E%3Crect%20x='17'%20y='7'%20width='11'%20height='18'%20fill='%23EDB93F'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --paper: #F2EDE3;
+    --paper-light: #FBF8F1;
+    --paper-warm: #F5EFE5;
+    --paper-deep: #E8DECD;
+    --ink: #211E19;
+    --ink-soft: #4F483E;
+    --muted: #7D7162;
+    --muted-light: #988B7B;
+    --line: #D2C5B3;
+    --line-soft: #E2D8CA;
+    --accent: #C6502B;
+    --accent-dark: #A33C1E;
+    --left: #C94F2C;
+    --right: #EDB93F;
+    --preview: #211E1A;
+    --preview-deep: #1B1917;
+    --preview-line: #353029;
+    --preview-text: #F3EADD;
+    --preview-sub: #BBAE9C;
+    --preview-muted: #8B7F70;
+    --success: #5A6B48;
+    --font-sans: "Segoe UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    --font-serif: "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "STSong", "SimSun", serif;
+    --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Courier New", monospace;
+    --flow-duration: 4.4s;
+    --page-pad: clamp(16px, 3vw, 44px);
+    --scroll-thumb: #B9AA96;
+    --input-line: #BBAE9C;
+    --placeholder: #A99B89;
+    --field-border: #C9BCAA;
+    --field-border-hover: #A99B89;
+    --field-focus-bg: #FFFCF6;
+    --switch-off: #E9DFD1;
+  }
+
+  /* 深色模式：整体暖黑，保留橙/金强调；预览区与导出区本来就是深色，只调整外层面板 */
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --paper: #171411;
+    --paper-light: #201C18;
+    --paper-warm: #26211C;
+    --paper-deep: #2C241D;
+    --ink: #EFE6D8;
+    --ink-soft: #D2C6B5;
+    --muted: #A99B89;
+    --muted-light: #8E8171;
+    --line: #4B4238;
+    --line-soft: #3A332B;
+    --accent: #E0703F;
+    --accent-dark: #F0926B;
+    --success: #7E9663;
+    --scroll-thumb: #5A4F43;
+    --input-line: #5C5144;
+    --placeholder: #8B7E6E;
+    --field-border: #4A4137;
+    --field-border-hover: #7D7162;
+    --field-focus-bg: #2D261F;
+    --switch-off: #332D26;
+  }
+  :root[data-theme="dark"] .editor { border-color: #6A5D4E; box-shadow: 7px 7px 0 #080706; }
+  :root[data-theme="dark"] .brand-sub { border-left-color: #4B4238; }
+  :root[data-theme="dark"] .export-box { background: #0F0D0B; }
+
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; scrollbar-color: var(--scroll-thumb) var(--paper); }
+  body {
+    margin: 0;
+    min-width: 320px;
+    min-height: 100vh;
+    color: var(--ink);
+    font-family: var(--font-sans);
+    background: var(--paper);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  button, input { font: inherit; color: inherit; }
+  button { -webkit-tap-highlight-color: transparent; }
+  ::selection { background: var(--accent); color: #FFF8EE; }
+  :where(button, input, .export-code):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .name-input:focus-visible, .hex-input:focus-visible { outline: none; }
+  .sr-only {
+    position: absolute !important;
+    width: 1px; height: 1px;
+    margin: -1px; padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .page {
+    position: relative;
+    isolation: isolate;
+    width: 100%;
+    max-width: 1440px;
+    min-height: 100svh;
+    margin: 0 auto;
+    padding: 22px var(--page-pad) 18px;
+    display: flex;
+    flex-direction: column;
+  }
+  .page::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    top: 0;
+    right: 0;
+    width: clamp(180px, 38vw, 520px);
+    height: clamp(130px, 24vh, 230px);
+    background: var(--paper-deep);
+  }
+
+  /* 顶部标识 */
+  .masthead {
+    min-height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+  }
+  .masthead-right { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .theme-toggle {
+    flex: none;
+    height: 28px;
+    padding: 0 11px;
+    border: 1px solid var(--ink-soft);
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink-soft);
+    font: 650 10.5px var(--font-sans);
+    letter-spacing: .05em;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background .15s, color .15s, border-color .15s;
+  }
+  .theme-toggle:hover { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .theme-toggle:active { background: var(--accent); border-color: var(--accent); color: #FFF8EE; }
+  .brand { display: flex; align-items: baseline; gap: 11px; min-width: 0; }
+  .brand-mark {
+    width: 25px;
+    height: 16px;
+    flex: none;
+    align-self: center;
+    border: 1.5px solid var(--ink);
+    background: linear-gradient(90deg, #C94F2C 0 50%, #EDB93F 50% 100%);
+  }
+  .brand-name { font-size: 15px; font-weight: 720; letter-spacing: .06em; white-space: nowrap; }
+  .brand-sub {
+    padding-left: 11px;
+    border-left: 1px solid #B8AA97;
+    color: var(--muted);
+    font-size: 11px;
+    letter-spacing: .04em;
+    white-space: nowrap;
+  }
+  .masthead-note {
+    color: var(--muted);
+    font: 600 10px var(--font-mono);
+    letter-spacing: .12em;
+    white-space: nowrap;
+  }
+
+  /* 标题区 */
+  .hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(300px, .8fr);
+    align-items: end;
+    gap: 36px;
+    margin-top: 18px;
+  }
+  .eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin: 0 0 8px;
+    color: var(--accent-dark);
+    font: 650 10.5px var(--font-mono);
+    letter-spacing: .18em;
+  }
+  .eyebrow::before { content: ""; width: 23px; height: 1.5px; background: var(--accent); }
+  h1 {
+    margin: 0;
+    font-family: var(--font-serif);
+    font-size: clamp(38px, 4vw, 58px);
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: -.035em;
+  }
+  h1 span { color: var(--accent); }
+  .hero-aside { padding-bottom: 5px; }
+  .hero-aside p {
+    margin: 0;
+    max-width: 410px;
+    color: var(--ink-soft);
+    font-size: 13.5px;
+    line-height: 1.8;
+  }
+  .spec-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 9px 0;
+    margin: 14px 0 0;
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.4;
+  }
+  .spec-list div { display: flex; gap: 7px; padding: 0 15px; border-left: 1px solid #BBAE9C; white-space: nowrap; }
+  .spec-list div:first-child { padding-left: 0; border-left: 0; }
+  .spec-list dt { color: var(--muted-light); }
+  .spec-list dd { margin: 0; color: var(--ink-soft); font-weight: 620; }
+
+  /* 主工作区 */
+  .workspace {
+    display: grid;
+    grid-template-columns: minmax(360px, 450px) minmax(0, 1fr);
+    align-items: stretch;
+    gap: 28px;
+    margin-top: 22px;
+  }
+
+  /* 编辑面板 */
+  .editor {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 21px 23px 20px;
+    border: 1.5px solid var(--ink);
+    background: var(--paper-light);
+    box-shadow: 7px 7px 0 var(--ink);
+  }
+  .block-head {
+    display: flex;
+    align-items: baseline;
+    gap: 9px;
+    margin: 0;
+    padding-bottom: 9px;
+    border-bottom: 1px solid var(--line);
+  }
+  .index {
+    color: var(--accent-dark);
+    font: 700 10px var(--font-mono);
+    letter-spacing: .06em;
+  }
+  .block-head h2, .preview-top h2 {
+    margin: 0;
+    font-size: 16.5px;
+    font-weight: 720;
+    letter-spacing: .015em;
+  }
+  .block-note {
+    margin-left: auto;
+    color: var(--muted-light);
+    font: 500 9.5px var(--font-mono);
+    letter-spacing: .08em;
+    white-space: nowrap;
+  }
+
+  .field { min-width: 0; }
+  .field-head, .group-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 4px;
+  }
+  .field-head label, .field-label {
+    color: var(--ink-soft);
+    font-size: 11.5px;
+    font-weight: 650;
+    letter-spacing: .02em;
+  }
+  .field-hint { color: var(--muted-light); font-size: 10px; white-space: nowrap; }
+  .name-input {
+    display: block;
+    width: 100%;
+    height: 39px;
+    margin: 0;
+    padding: 0 2px;
+    border: 0;
+    border-bottom: 1.5px solid var(--input-line);
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink);
+    font-size: 21px;
+    font-weight: 680;
+    letter-spacing: .015em;
+    outline: none;
+    transition: border-color .16s;
+  }
+  .name-input::placeholder { color: var(--placeholder); font-weight: 500; }
+  .name-input:hover { border-bottom-color: var(--ink-soft); }
+  .name-input:focus { border-bottom-color: var(--accent); box-shadow: inset 0 -1px 0 var(--accent); }
+
+  .color-group { min-width: 0; margin: 0; padding: 0; border: 0; }
+  .color-pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
+    gap: 15px;
+    margin-top: 7px;
+  }
+  .pair-rule { background: var(--line); }
+  .color-slot { min-width: 0; }
+  .side-line {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 5px;
+  }
+  .side-name { color: var(--ink); font-size: 12px; font-weight: 700; }
+  .side-role { color: var(--muted-light); font: 600 9px var(--font-mono); letter-spacing: .1em; }
+  .color-picker {
+    display: block;
+    width: 100%;
+    height: 59px;
+    margin: 0;
+    padding: 0;
+    border: 1.5px solid var(--ink);
+    border-radius: 0;
+    background: transparent;
+    cursor: pointer;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  .color-picker::-webkit-color-swatch-wrapper { padding: 0; }
+  .color-picker::-webkit-color-swatch { border: 0; border-radius: 0; }
+  .color-picker::-moz-color-swatch { border: 0; border-radius: 0; }
+  .hex-field {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 32px;
+    margin-top: 7px;
+    padding: 0 9px;
+    border: 1px solid var(--field-border);
+    background: var(--paper-warm);
+    color: var(--muted);
+    font: 600 12px var(--font-mono);
+    transition: border-color .16s, background .16s;
+  }
+  .hex-field:hover { border-color: var(--field-border-hover); }
+  .hex-field:focus-within { border-color: var(--ink); background: var(--field-focus-bg); }
+  .hex-field > span { flex: none; color: var(--muted-light); user-select: none; }
+  .hex-input {
+    width: 100%;
+    min-width: 0;
+    height: 28px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    outline: none;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    letter-spacing: .065em;
+    text-transform: uppercase;
+  }
+  .ramp-wrap { margin-top: 12px; }
+  .ramp {
+    height: 8px;
+    border: 1px solid var(--ink);
+    background: linear-gradient(90deg, var(--left) 0%, var(--right) 100%);
+  }
+  .ramp-caption {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 5px;
+    color: var(--muted-light);
+    font: 500 9px var(--font-mono);
+    letter-spacing: .08em;
+  }
+
+  /* 唯一的开关：流动渐变颜色 */
+  .flow-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    padding: 11px 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+  .flow-copy { min-width: 0; }
+  .flow-title-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 9px; }
+  .flow-title {
+    color: var(--ink);
+    font-size: 13.5px;
+    font-weight: 720;
+    letter-spacing: .015em;
+    cursor: pointer;
+  }
+  .flow-origin {
+    color: var(--muted-light);
+    font: 600 8.5px var(--font-mono);
+    letter-spacing: .1em;
+    white-space: nowrap;
+  }
+  .flow-copy p { margin: 4px 0 0; color: var(--muted); font-size: 10.5px; line-height: 1.55; }
+  .flow-control { flex: none; display: flex; align-items: center; gap: 9px; }
+  .switch-state { color: var(--muted); font: 600 9.5px var(--font-mono); letter-spacing: .04em; min-width: 21px; text-align: right; }
+  .switch {
+    position: relative;
+    display: block;
+    flex: none;
+    width: 47px;
+    height: 26px;
+    margin: 0;
+    padding: 0;
+    border: 1.5px solid var(--ink);
+    border-radius: 0;
+    background: var(--switch-off);
+    cursor: pointer;
+    -webkit-appearance: none;
+    appearance: none;
+    transition: background .18s;
+  }
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 2.5px;
+    left: 3px;
+    width: 17px;
+    height: 17px;
+    background: var(--ink);
+    transition: transform .18s ease, background .18s;
+  }
+  .switch:checked { background: var(--accent); }
+  .switch:checked::after { transform: translateX(21px); background: #FFF9EF; }
+  .switch:hover { border-color: var(--ink); }
+  .switch:active::after { top: 4px; }
+
+  /* 导出区 */
+  .export-box {
+    margin-top: auto;
+    padding: 13px 15px 13px;
+    background: var(--ink);
+    color: var(--preview-text);
+  }
+  .export-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: #C7B9A6;
+    font: 600 9px var(--font-mono);
+    letter-spacing: .12em;
+  }
+  .export-format { padding: 1px 5px; border: 1px solid #625749; color: #D4C7B5; font-size: 8px; letter-spacing: .08em; }
+  .export-code {
+    display: block;
+    margin-top: 7px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    color: #FFF7EC;
+    font: 500 clamp(16px, 1.55vw, 18px)/1.45 var(--font-mono);
+    letter-spacing: .005em;
+    white-space: nowrap;
+    user-select: all;
+    scrollbar-width: thin;
+  }
+  .export-code:focus-visible { outline-color: #F1BF62; }
+  .export-button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    width: 100%;
+    min-height: 41px;
+    margin-top: 10px;
+    padding: 0 13px;
+    border: 0;
+    border-radius: 0;
+    background: var(--accent);
+    color: #FFF8EE;
+    font-size: 13.5px;
+    font-weight: 720;
+    letter-spacing: .04em;
+    cursor: pointer;
+    transition: background .15s;
+  }
+  .export-button:hover { background: #B64626; }
+  .export-button:active { background: var(--accent-dark); }
+  .export-button:focus-visible { outline-color: #F1BF62; }
+  .export-hint { color: #F4D8C8; font: 500 9.5px var(--font-mono); letter-spacing: .03em; white-space: nowrap; }
+  .export-button.is-copied { background: var(--success); }
+  .export-button.is-copied:hover { background: #4E5E3E; }
+  .copy-status {
+    min-height: 15px;
+    margin: 7px 0 0;
+    color: #C5B7A4;
+    font-size: 10px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .copy-status.is-success { color: #D6E1C6; }
+  .copy-status.is-error { color: #FFD0B7; }
+
+  /* 预览面板 */
+  .preview-panel {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 20px 22px 16px;
+    border: 1.5px solid #171511;
+    background: var(--preview);
+    color: var(--preview-text);
+    box-shadow: 7px 7px 0 var(--accent);
+  }
+  .preview-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    padding-bottom: 9px;
+    border-bottom: 1px solid #433C33;
+  }
+  .preview-heading { display: flex; align-items: baseline; gap: 9px; }
+  .preview-top .index { color: #E7A37D; }
+  .preview-mode {
+    color: #B9AC99;
+    font: 500 9.5px var(--font-mono);
+    letter-spacing: .08em;
+    white-space: nowrap;
+  }
+  .preview-canvas {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    margin-top: 12px;
+    overflow: hidden;
+    border: 1px solid var(--preview-line);
+    background: var(--preview-deep);
+  }
+  .channel-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex: none;
+    height: 39px;
+    padding: 0 15px;
+    border-bottom: 1px solid #302B25;
+  }
+  .channel-name { display: flex; align-items: center; gap: 6px; color: #EFE5D8; font-size: 12px; font-weight: 680; }
+  .channel-mark { color: #A49784; font: 500 14px var(--font-mono); }
+  .channel-meta { color: #8F8374; font: 500 9.5px var(--font-mono); letter-spacing: .05em; white-space: nowrap; }
+  .preview-grid { display: grid; grid-template-columns: minmax(0, 1fr) 166px; flex: 1; min-height: 0; }
+  .chat-column {
+    display: flex;
+    flex-direction: column;
+    gap: 17px;
+    min-width: 0;
+    padding: 16px 16px 12px;
+    overflow: hidden;
+  }
+  .message { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+  .avatar {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 35px;
+    height: 35px;
+    border: 1px solid #463E35;
+    background: #2C2823;
+    color: #D7CBBB;
+    font-size: 12px;
+    font-weight: 650;
+    line-height: 1;
+  }
+  .avatar-own {
+    border-color: rgba(25, 22, 18, .66);
+    background: linear-gradient(135deg, var(--left), var(--right));
+    color: #211C16;
+    font-weight: 760;
+  }
+  .message-main { flex: 1; min-width: 0; }
+  .message-head { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 7px; min-height: 21px; }
+  .author { color: var(--preview-text); font-size: 13px; font-weight: 660; line-height: 1.4; }
+  .author.gradient-name { font-size: 16px; font-weight: 770; line-height: 1.3; }
+  .role-tag {
+    flex: none;
+    padding: 0 5px;
+    border: 1px solid #4A4238;
+    color: #BCAE9B;
+    font-size: 9px;
+    line-height: 1.45;
+    white-space: nowrap;
+  }
+  .role-tag-own { border-color: #6D5B4B; background: rgba(198, 80, 43, .13); color: #E5CBB6; }
+  .time { flex: none; margin-left: auto; color: #897C6D; font: 500 9.5px var(--font-mono); white-space: nowrap; }
+  .message p { margin: 5px 0 0; color: var(--preview-sub); font-size: 11.5px; line-height: 1.65; }
+
+  .gradient-name {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    color: transparent;
+    font-weight: 770;
+    letter-spacing: .015em;
+    line-height: 1.35;
+    padding-bottom: .1em;
+    margin-bottom: -.1em;
+    vertical-align: bottom;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background-image: linear-gradient(90deg, var(--left) 0%, var(--right) 100%);
+    background-repeat: repeat;
+    background-size: 100% 100%;
+    background-position: 0% 50%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .flow-on .gradient-name {
+    background-image: linear-gradient(90deg, var(--left) 0%, var(--right) 50%, var(--left) 100%);
+    background-size: 200% 100%;
+    animation: name-flow var(--flow-duration) linear infinite;
+  }
+  @keyframes name-flow {
+    from { background-position: 0% 50%; }
+    to { background-position: -200% 50%; }
+  }
+  .message .gradient-name { max-width: 100%; }
+
+  .member-column { min-width: 0; padding: 14px 10px 10px; border-left: 1px solid #302B25; }
+  .member-heading {
+    padding: 0 7px 7px;
+    color: #8F8374;
+    font: 600 9px var(--font-mono);
+    letter-spacing: .12em;
+  }
+  .member-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    min-height: 31px;
+    padding: 5px 7px;
+  }
+  .member-row-active { background: #2A2621; }
+  .member-bar {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: linear-gradient(180deg, var(--left), var(--right));
+  }
+  .member-avatar {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 23px;
+    height: 23px;
+    border: 1px solid #443D34;
+    background: #2E2A25;
+    color: #CBBFAE;
+    font-size: 9.5px;
+    font-weight: 600;
+    line-height: 1;
+  }
+  .member-name {
+    min-width: 0;
+    color: #D2C6B6;
+    font-size: 11.5px;
+    font-weight: 560;
+    line-height: 1.4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .member-name.gradient-name { min-width: 0; font-size: 13px; font-weight: 770; }
+  .composer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex: none;
+    height: 34px;
+    margin: 0 14px 13px;
+    padding: 0 10px;
+    border: 1px solid #352F28;
+    background: #24211D;
+    color: #86796B;
+    font-size: 10.5px;
+  }
+  .composer-key {
+    flex: none;
+    padding: 1px 5px;
+    border: 1px solid #443C32;
+    color: #9C907F;
+    font: 500 8.5px var(--font-mono);
+  }
+  .preview-foot {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 5px 14px;
+    margin-top: 10px;
+    color: #B6A996;
+    font: 500 10px var(--font-mono);
+    letter-spacing: .045em;
+  }
+  .preview-foot span:last-child { color: #E4B091; }
+
+  /* 页脚 */
+  .page-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 20px;
+    flex-wrap: wrap;
+    margin-top: auto;
+    padding-top: 19px;
+    color: var(--muted);
+    font: 500 10px var(--font-mono);
+    letter-spacing: .035em;
+  }
+
+  /* 响应式 */
+  @media (max-width: 980px) {
+    .hero { grid-template-columns: 1fr; gap: 16px; }
+    .hero-aside { max-width: 600px; padding-bottom: 0; }
+    .workspace { grid-template-columns: 1fr; gap: 26px; }
+    .editor { width: 100%; }
+    .preview-panel { min-height: 465px; }
+    .name-input { font-size: 22px; }
+  }
+  @media (max-width: 640px) {
+    :root { --page-pad: 14px; }
+    .page { padding-top: 16px; padding-bottom: 16px; }
+    .page::before { width: 58vw; height: 122px; }
+    .brand-sub { display: none; }
+    .masthead-note { font-size: 8.5px; letter-spacing: .055em; }
+    .hero { margin-top: 25px; }
+    .eyebrow { margin-bottom: 9px; font-size: 9.5px; }
+    h1 { font-size: clamp(36px, 10.5vw, 48px); line-height: 1.14; }
+    .hero-aside p { font-size: 13px; line-height: 1.75; }
+    .spec-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 12px; margin-top: 12px; }
+    .spec-list div { padding: 0; border-left: 0; }
+    .workspace { margin-top: 23px; gap: 24px; }
+    .editor { gap: 15px; padding: 18px 16px 16px; box-shadow: 5px 5px 0 var(--ink); }
+    .color-pair { gap: 12px; }
+    .color-picker { height: 57px; }
+    .name-input { height: 39px; font-size: 20px; }
+    .hex-field { height: 36px; font-size: 16px; }
+    .hex-input { height: 32px; }
+    .flow-row { gap: 16px; }
+    .flow-copy p { font-size: 10px; }
+    .export-button { min-height: 44px; }
+    .preview-panel { min-height: 450px; padding: 18px 14px 14px; box-shadow: 5px 5px 0 var(--accent); }
+    .preview-grid { grid-template-columns: minmax(0, 1fr); }
+    .member-column { display: none; }
+    .chat-column { gap: 16px; padding: 15px 12px 10px; }
+    .message p { font-size: 11.5px; }
+    .author.gradient-name { font-size: 17px; }
+    .preview-foot { font-size: 9px; }
+    .page-foot { padding-top: 19px; font-size: 9px; }
+    .export-code { font-size: clamp(14px, 4.6vw, 17px); }
+  }
+  @media (max-width: 370px) {
+    .masthead-note { display: none; }
+    .flow-row { flex-wrap: wrap; gap: 10px; }
+    .flow-control { margin-left: auto; }
+    .export-button { padding: 0 11px; }
+    .export-hint { font-size: 9px; }
+    .brand-mark { width: 22px; height: 15px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .switch, .switch::after, .name-input, .hex-field, .export-button { transition: none; }
+  }
+</style>
+</head>
+<body>
+<main class="page">
+  <header class="masthead">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-name">渐变身份组</span>
+      <span class="brand-sub">原生双色编辑台</span>
+    </div>
+    <div class="masthead-right">
+      <span class="masthead-note">DISCORD NATIVE / TWO COLORS</span>
+      <button type="button" class="theme-toggle" id="themeToggle" aria-pressed="false" title="切换深色 / 浅色模式">深色模式</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <section class="editor" aria-labelledby="editorTitle">
+      <div class="block-head">
+        <span class="index">01</span>
+        <h2 id="editorTitle">编辑参数</h2>
+        <span class="block-note">NATIVE GRADIENT</span>
+      </div>
+
+      <div class="field">
+        <div class="field-head">
+          <label for="nameInput">要显示的名字</label>
+          <span class="field-hint">最多 24 个字符</span>
+        </div>
+        <input class="name-input" id="nameInput" type="text" maxlength="24" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入一个名字" value="晚风来信">
+      </div>
+
+      <fieldset class="color-group">
+        <legend class="sr-only">双色渐变颜色</legend>
+        <div class="group-head">
+          <span class="field-label" aria-hidden="true">双色渐变</span>
+          <span class="field-hint">左色起点，右色终点</span>
+        </div>
+        <div class="color-pair">
+          <div class="color-slot">
+            <div class="side-line"><span class="side-name">左色</span><span class="side-role">LEFT</span></div>
+            <input class="color-picker" id="leftPicker" type="color" value="#c94f2c" aria-label="选择左侧颜色">
+            <label class="hex-field" for="leftHex">
+              <span aria-hidden="true">#</span>
+              <input class="hex-input" id="leftHex" type="text" value="C94F2C" maxlength="7" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="左侧颜色六位代码">
+            </label>
+          </div>
+          <span class="pair-rule" aria-hidden="true"></span>
+          <div class="color-slot">
+            <div class="side-line"><span class="side-name">右色</span><span class="side-role">RIGHT</span></div>
+            <input class="color-picker" id="rightPicker" type="color" value="#edb93f" aria-label="选择右侧颜色">
+            <label class="hex-field" for="rightHex">
+              <span aria-hidden="true">#</span>
+              <input class="hex-input" id="rightHex" type="text" value="EDB93F" maxlength="7" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="右侧颜色六位代码">
+            </label>
+          </div>
+        </div>
+        <div class="ramp-wrap" aria-hidden="true">
+          <div class="ramp" id="colorRamp"></div>
+          <div class="ramp-caption"><span>左色起点</span><span>双色线性渐变</span><span>右色终点</span></div>
+        </div>
+      </fieldset>
+
+      <div class="flow-row">
+        <div class="flow-copy">
+          <div class="flow-title-row">
+            <label class="flow-title" for="flowToggle">流动渐变颜色</label>
+            <span class="flow-origin">DISCORD 原生</span>
+          </div>
+          <p id="flowHelp">开启后，名字上的双色渐变会缓缓流动，呈现出 Discord 原生的流动效果。</p>
+        </div>
+        <div class="flow-control">
+          <span class="switch-state" id="switchState" aria-hidden="true">开启</span>
+          <input class="switch" id="flowToggle" type="checkbox" role="switch" aria-describedby="flowHelp" checked>
+        </div>
+      </div>
+
+      <div class="export-box">
+        <div class="export-head">
+          <span>导出到剪贴板</span>
+          <span class="export-format">TXT</span>
+        </div>
+        <code class="export-code" id="exportCode" tabindex="0" aria-label="当前导出内容">左 C94F2C 右 EDB93F</code>
+        <button class="export-button" id="exportButton" type="button">
+          <span id="exportLabel">导出</span>
+          <span class="export-hint" id="exportHint">复制到剪贴板</span>
+        </button>
+        <p class="copy-status" id="copyStatus" role="status" aria-live="polite">点击导出，直接复制当前颜色代码。</p>
+      </div>
+    </section>
+
+    <section class="preview-panel" aria-labelledby="previewTitle">
+      <div class="preview-top">
+        <div class="preview-heading">
+          <span class="index">02</span>
+          <h2 id="previewTitle">预览</h2>
+        </div>
+        <span class="preview-mode">Discord 原生聊天</span>
+      </div>
+
+      <div class="preview-canvas flow-on" id="previewCanvas">
+        <div class="channel-bar">
+          <span class="channel-name"><span class="channel-mark" aria-hidden="true">#</span>展示频道</span>
+          <span class="channel-meta">成员 3</span>
+        </div>
+        <div class="preview-grid">
+          <div class="chat-column">
+            <article class="message">
+              <span class="avatar" aria-hidden="true">岚</span>
+              <div class="message-main">
+                <div class="message-head">
+                  <span class="author">阿岚</span>
+                  <span class="role-tag">成员</span>
+                  <span class="time">21:04</span>
+                </div>
+                <p>刚给身份组换上了新的颜色。</p>
+              </div>
+            </article>
+            <article class="message">
+              <span class="avatar avatar-own" id="avatarOwn" aria-hidden="true">晚</span>
+              <div class="message-main">
+                <div class="message-head">
+                  <span class="author gradient-name" id="namePreviewChat">晚风来信</span>
+                  <span class="role-tag role-tag-own">渐变色</span>
+                  <span class="time">21:06</span>
+                </div>
+                <p>这个名字正在显示原生双色渐变。</p>
+              </div>
+            </article>
+            <article class="message">
+              <span class="avatar" aria-hidden="true">满</span>
+              <div class="message-main">
+                <div class="message-head">
+                  <span class="author">小满</span>
+                  <span class="role-tag">成员</span>
+                  <span class="time">21:07</span>
+                </div>
+                <p>颜色从左往右，慢慢地流过名字。</p>
+              </div>
+            </article>
+          </div>
+          <aside class="member-column" aria-label="成员列表预览">
+            <div class="member-heading">成员列表</div>
+            <div class="member-row">
+              <span class="member-avatar" aria-hidden="true">岚</span>
+              <span class="member-name">阿岚</span>
+            </div>
+            <div class="member-row member-row-active">
+              <span class="member-bar" aria-hidden="true"></span>
+              <span class="member-name gradient-name" id="namePreviewMember">晚风来信</span>
+            </div>
+            <div class="member-row">
+              <span class="member-avatar" aria-hidden="true">满</span>
+              <span class="member-name">小满</span>
+            </div>
+          </aside>
+        </div>
+        <div class="composer" aria-hidden="true">
+          <span>发送消息到展示频道</span>
+          <span class="composer-key">Enter</span>
+        </div>
+      </div>
+
+      <div class="preview-foot">
+        <span>双色渐变 / 线性流动</span>
+        <span id="flowStateText">流动已开启</span>
+      </div>
+    </section>
+  </div>
+
+  <footer class="page-foot">
+    <span>调整会自动保留在当前浏览器</span>
+    <span>本地运行 / 无需联网</span>
+  </footer>
+</main>
+
+<script>
+(() => {
+  'use strict';
+
+  const STORAGE_KEY = 'native-gradient-role-simple-v1';
+  const THEME_KEY = 'native-gradient-role-theme-v1';
+  const THEME_COLORS = { light: '#F2EDE3', dark: '#171411' };
+  const DEFAULT_STATE = Object.freeze({ name: '晚风来信', left: '#C94F2C', right: '#EDB93F', flow: true });
+  const HEX_RE = /^#[0-9A-F]{6}$/;
+
+  const refs = {
+    root: document.documentElement,
+    nameInput: document.getElementById('nameInput'),
+    leftPicker: document.getElementById('leftPicker'),
+    rightPicker: document.getElementById('rightPicker'),
+    leftHex: document.getElementById('leftHex'),
+    rightHex: document.getElementById('rightHex'),
+    flowToggle: document.getElementById('flowToggle'),
+    switchState: document.getElementById('switchState'),
+    previewCanvas: document.getElementById('previewCanvas'),
+    flowStateText: document.getElementById('flowStateText'),
+    namePreviewChat: document.getElementById('namePreviewChat'),
+    namePreviewMember: document.getElementById('namePreviewMember'),
+    avatarOwn: document.getElementById('avatarOwn'),
+    exportCode: document.getElementById('exportCode'),
+    exportButton: document.getElementById('exportButton'),
+    exportLabel: document.getElementById('exportLabel'),
+    exportHint: document.getElementById('exportHint'),
+    copyStatus: document.getElementById('copyStatus'),
+    themeToggle: document.getElementById('themeToggle'),
+    themeColor: document.getElementById('themeColor')
+  };
+
+  function currentTheme() {
+    return refs.root.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  }
+
+  function applyThemeUI() {
+    const dark = currentTheme() === 'dark';
+    if (refs.themeToggle) {
+      refs.themeToggle.textContent = dark ? '浅色模式' : '深色模式';
+      refs.themeToggle.setAttribute('aria-pressed', dark ? 'true' : 'false');
+    }
+    if (refs.themeColor) refs.themeColor.setAttribute('content', dark ? THEME_COLORS.dark : THEME_COLORS.light);
+  }
+
+  function toggleTheme() {
+    const next = currentTheme() === 'dark' ? 'light' : 'dark';
+    if (next === 'dark') refs.root.setAttribute('data-theme', 'dark');
+    else refs.root.removeAttribute('data-theme');
+    try { localStorage.setItem(THEME_KEY, next); } catch (err) { /* 本地存储不可用时只切换当前页面 */ }
+    applyThemeUI();
+  }
+
+  function normalizeColor(value, fallback) {
+    if (typeof value !== 'string') return fallback;
+    let hex = value.trim().toUpperCase();
+    if (!hex.startsWith('#')) hex = '#' + hex;
+    return HEX_RE.test(hex) ? hex : fallback;
+  }
+
+  function normalizeName(value) {
+    if (typeof value !== 'string') return '';
+    return Array.from(value.replace(/[\u0000-\u001f\u007f]/g, '')).slice(0, 24).join('');
+  }
+
+  function loadState() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+      if (!raw || typeof raw !== 'object') return Object.assign({}, DEFAULT_STATE);
+      return {
+        name: typeof raw.name === 'string' ? normalizeName(raw.name) : DEFAULT_STATE.name,
+        left: normalizeColor(raw.left, DEFAULT_STATE.left),
+        right: normalizeColor(raw.right, DEFAULT_STATE.right),
+        flow: raw.flow !== false
+      };
+    } catch (err) {
+      return Object.assign({}, DEFAULT_STATE);
+    }
+  }
+
+  function saveState() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (err) { /* 本地存储不可用时仍可正常编辑 */ }
+  }
+
+  let state = loadState();
+  let copyTimer = null;
+
+  function getExportText() {
+    return '左 ' + state.left.slice(1) + ' 右 ' + state.right.slice(1);
+  }
+
+  function updatePreviewName() {
+    const shown = state.name.trim() || '你的名字';
+    refs.namePreviewChat.textContent = shown;
+    refs.namePreviewMember.textContent = shown;
+    refs.avatarOwn.textContent = Array.from(shown)[0] || '我';
+  }
+
+  function updateFlowUI() {
+    refs.flowToggle.checked = state.flow;
+    refs.switchState.textContent = state.flow ? '开启' : '关闭';
+    refs.previewCanvas.classList.toggle('flow-on', state.flow);
+    refs.flowStateText.textContent = state.flow ? '流动已开启' : '流动已关闭';
+  }
+
+  function resetCopyFeedback() {
+    if (copyTimer) { clearTimeout(copyTimer); copyTimer = null; }
+    refs.exportButton.classList.remove('is-copied');
+    refs.exportLabel.textContent = '导出';
+    refs.exportHint.textContent = '复制到剪贴板';
+    refs.copyStatus.textContent = '点击导出，直接复制当前颜色代码。';
+    refs.copyStatus.classList.remove('is-success', 'is-error');
+  }
+
+  function updateColor(side, hex, source) {
+    if (!HEX_RE.test(hex)) return;
+    const key = side === 'left' ? 'left' : 'right';
+    state[key] = hex;
+    refs.root.style.setProperty('--' + key, hex);
+    const picker = key === 'left' ? refs.leftPicker : refs.rightPicker;
+    const hexInput = key === 'left' ? refs.leftHex : refs.rightHex;
+    picker.value = hex.toLowerCase();
+    if (source !== 'hex') hexInput.value = hex.slice(1);
+    refs.exportCode.textContent = getExportText();
+    resetCopyFeedback();
+    saveState();
+  }
+
+  function handlePickerInput(side, event) {
+    updateColor(side, String(event.target.value).toUpperCase(), 'picker');
+  }
+
+  function handleHexInput(side, input) {
+    const cleaned = input.value.toUpperCase().replace(/[^0-9A-F]/g, '').slice(0, 6);
+    if (input.value !== cleaned) input.value = cleaned;
+    if (cleaned.length === 6) updateColor(side, '#' + cleaned, 'hex');
+  }
+
+  function restoreHexInput(side) {
+    const input = side === 'left' ? refs.leftHex : refs.rightHex;
+    const expected = state[side].slice(1);
+    if (input.value !== expected) input.value = expected;
+  }
+
+  async function copyText(text) {
+    let copied = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch (err) { copied = false; }
+    }
+    if (!copied) {
+      try {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.cssText = 'position:fixed;top:0;left:-9999px;width:1px;height:1px;padding:0;border:0;opacity:0;';
+        document.body.appendChild(area);
+        area.focus();
+        area.select();
+        area.setSelectionRange(0, text.length);
+        copied = document.execCommand('copy');
+        area.remove();
+      } catch (err) {
+        copied = false;
+      }
+    }
+    return copied;
+  }
+
+  async function handleExport() {
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      const active = document.activeElement;
+      if (active === refs.leftHex || active === refs.rightHex || active === refs.nameInput) active.blur();
+    }
+    if (copyTimer) { clearTimeout(copyTimer); copyTimer = null; }
+    refs.copyStatus.classList.remove('is-success', 'is-error');
+    const text = getExportText();
+    refs.copyStatus.textContent = '正在复制到剪贴板...';
+
+    const copied = await copyText(text);
+    if (copied) {
+      refs.exportButton.classList.add('is-copied');
+      refs.exportLabel.textContent = '已复制';
+      refs.exportHint.textContent = '颜色代码已在剪贴板';
+      refs.copyStatus.textContent = '已复制：' + text;
+      refs.copyStatus.classList.add('is-success');
+      copyTimer = setTimeout(resetCopyFeedback, 2600);
+    } else {
+      refs.exportLabel.textContent = '导出';
+      refs.exportHint.textContent = '复制到剪贴板';
+      refs.copyStatus.textContent = '复制没有成功，请手动选中上方代码后复制。';
+      refs.copyStatus.classList.add('is-error');
+      refs.exportCode.focus({ preventScroll: true });
+      const range = document.createRange();
+      range.selectNodeContents(refs.exportCode);
+      const selection = window.getSelection();
+      if (selection) { selection.removeAllRanges(); selection.addRange(range); }
+    }
+  }
+
+  function bindEvents() {
+    refs.nameInput.addEventListener('input', () => {
+      const cleanedName = normalizeName(refs.nameInput.value);
+      if (cleanedName !== refs.nameInput.value) refs.nameInput.value = cleanedName;
+      state.name = cleanedName;
+      updatePreviewName();
+      saveState();
+    });
+
+    refs.leftPicker.addEventListener('input', (e) => handlePickerInput('left', e));
+    refs.rightPicker.addEventListener('input', (e) => handlePickerInput('right', e));
+
+    refs.leftHex.addEventListener('input', () => handleHexInput('left', refs.leftHex));
+    refs.rightHex.addEventListener('input', () => handleHexInput('right', refs.rightHex));
+    refs.leftHex.addEventListener('blur', () => restoreHexInput('left'));
+    refs.rightHex.addEventListener('blur', () => restoreHexInput('right'));
+    refs.leftHex.addEventListener('keydown', (e) => { if (e.key === 'Enter') refs.leftHex.blur(); });
+    refs.rightHex.addEventListener('keydown', (e) => { if (e.key === 'Enter') refs.rightHex.blur(); });
+
+    refs.flowToggle.addEventListener('change', () => {
+      state.flow = refs.flowToggle.checked;
+      updateFlowUI();
+      saveState();
+    });
+
+    refs.exportButton.addEventListener('click', handleExport);
+    if (refs.themeToggle) refs.themeToggle.addEventListener('click', toggleTheme);
+  }
+
+  function init() {
+    applyThemeUI();
+    refs.nameInput.value = state.name;
+    refs.root.style.setProperty('--left', state.left);
+    refs.root.style.setProperty('--right', state.right);
+    refs.leftPicker.value = state.left.toLowerCase();
+    refs.rightPicker.value = state.right.toLowerCase();
+    refs.leftHex.value = state.left.slice(1);
+    refs.rightHex.value = state.right.slice(1);
+    refs.exportCode.textContent = getExportText();
+    updatePreviewName();
+    updateFlowUI();
+    bindEvents();
+    saveState();
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

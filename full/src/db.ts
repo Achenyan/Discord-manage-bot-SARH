@@ -1,5 +1,11 @@
 /** D1 数据访问层 */
 import type { AuditEntry, EffStatus, Moderator, Punishment, PunishmentItem } from './types';
+import type { Env } from './types';
+
+/** 审核域数据库：未绑定 AUX_DB 的旧部署回退核心库；余额/道具始终使用 env.DB。 */
+export function modDb(env: Env): D1Database {
+  return env.AUX_DB || env.DB;
+}
 
 const SECONDS: Record<string, number> = { MINUTE: 60, HOUR: 3600, DAY: 86400 };
 
@@ -153,7 +159,7 @@ export interface NewPunishment {
   items: PunishmentItem[];
 }
 
-export async function insertPunishment(db: D1Database, p: NewPunishment): Promise<Punishment> {
+export async function insertPunishment(db: D1Database, p: NewPunishment, coreDb?: D1Database): Promise<Punishment> {
   const createdAt = utcNow();
   const expiresAt = calcExpiresAt(createdAt, p.items);
   const res = await db
@@ -181,23 +187,40 @@ export async function insertPunishment(db: D1Database, p: NewPunishment): Promis
       throw e;
     }
   }
-  const created = await getPunishment(db, id);
+  const created = await getPunishment(db, id, coreDb);
   return created!;
 }
 
-export async function getPunishment(db: D1Database, id: number): Promise<Punishment | null> {
+/**
+ * 审核库（AUX_DB）与核心库（DB）分离时，users 表只在核心库。
+ * 审核库查询不得 JOIN users；由调用方传入 coreDb 批量补充头像，未传时头像保持空值。
+ */
+export async function attachPunishmentAvatars(coreDb: D1Database, punishments: Punishment[]): Promise<void> {
+  if (punishments.length === 0) return;
+  const ids = [...new Set(punishments.map((p) => String(p.user_id || '')).filter(Boolean))];
+  const avatars = new Map<string, string | null>();
+  for (let i = 0; i < ids.length; i += 80) {
+    const chunk = ids.slice(i, i + 80);
+    const rows = await coreDb
+      .prepare(`SELECT discord_id, avatar_hash FROM users WHERE discord_id IN (${chunk.map(() => '?').join(',')})`)
+      .bind(...chunk)
+      .all<{ discord_id: string; avatar_hash: string | null }>();
+    for (const row of rows.results ?? []) avatars.set(String(row.discord_id), row.avatar_hash ?? null);
+  }
+  for (const p of punishments) p.avatar_hash = avatars.get(String(p.user_id)) ?? null;
+}
+
+export async function getPunishment(db: D1Database, id: number, coreDb?: D1Database): Promise<Punishment | null> {
   const p = await db
     .prepare(
-      `SELECT p.*, u.avatar_hash
-       FROM punishments p
-       LEFT JOIN users u ON u.discord_id = p.user_id
-       WHERE p.id = ?`
+      'SELECT p.* FROM punishments p WHERE p.id = ?'
     )
     .bind(id)
     .first<Punishment>();
   if (!p) return null;
   p.items = await getItems(db, id);
   p.eff_status = effStatus(p);
+  if (coreDb) await attachPunishmentAvatars(coreDb, [p]);
   return p;
 }
 
@@ -218,7 +241,8 @@ export interface PunishmentFilter {
  */
 export async function listPunishments(
   db: D1Database,
-  f: PunishmentFilter
+  f: PunishmentFilter,
+  coreDb?: D1Database
 ): Promise<{ items: Punishment[]; total: number }> {
   const where: string[] = [];
   const args: unknown[] = [];
@@ -257,9 +281,8 @@ export async function listPunishments(
   const [list, total] = await Promise.all([
     db
       .prepare(
-        `SELECT p.*, u.avatar_hash
+        `SELECT p.*
          FROM punishments p
-         LEFT JOIN users u ON u.discord_id = p.user_id
          ${whereSql}
          ORDER BY
            CASE
@@ -278,6 +301,7 @@ export async function listPunishments(
   const items = list.results ?? [];
   await attachItems(db, items);
   for (const p of items) p.eff_status = effStatus(p);
+  if (coreDb) await attachPunishmentAvatars(coreDb, items);
   return { items, total: total?.n ?? 0 };
 }
 
@@ -285,9 +309,10 @@ export async function listPunishments(
 export async function endPunishment(
   db: D1Database,
   id: number,
-  by: { moderator_id: string; moderator_name: string }
+  by: { moderator_id: string; moderator_name: string },
+  coreDb?: D1Database
 ): Promise<Punishment | null> {
-  const p = await getPunishment(db, id);
+  const p = await getPunishment(db, id, coreDb);
   if (!p || p.status !== 'ACTIVE') return null;
   const res = await db
     .prepare(
@@ -297,15 +322,16 @@ export async function endPunishment(
     .bind(by.moderator_id, by.moderator_name, id)
     .run();
   if ((res.meta.changes ?? 0) === 0) return null;
-  return getPunishment(db, id);
+  return getPunishment(db, id, coreDb);
 }
 
 export async function revokePunishment(
   db: D1Database,
   id: number,
-  by: { moderator_id: string; moderator_name: string; reason: string }
+  by: { moderator_id: string; moderator_name: string; reason: string },
+  coreDb?: D1Database
 ): Promise<Punishment | null> {
-  const p = await getPunishment(db, id);
+  const p = await getPunishment(db, id, coreDb);
   if (!p || p.status !== 'ACTIVE') return null;
   const res = await db
     .prepare(
@@ -315,7 +341,7 @@ export async function revokePunishment(
     .bind(by.moderator_id, by.moderator_name, by.reason, id)
     .run();
   if ((res.meta.changes ?? 0) === 0) return null;
-  return getPunishment(db, id);
+  return getPunishment(db, id, coreDb);
 }
 
 export async function deletePunishment(db: D1Database, id: number): Promise<boolean> {
@@ -759,4 +785,51 @@ export async function addAppealGrant(db: D1Database, userId: string): Promise<vo
 
 export async function removeAppealGrant(db: D1Database, userId: string): Promise<void> {
   await db.prepare('DELETE FROM appeal_role_grants WHERE user_id = ?').bind(userId).run();
+}
+
+/** 跨库搜索：处罚聚合来自审核辅助库，头像来自核心用户缓存。 */
+export async function searchUsersWithAux(coreDb: D1Database, auxiliaryDb: D1Database, q: string, page: number, pageSize: number) {
+  const like = `%${clampForLike(q)}%`;
+  const offset = (page - 1) * pageSize;
+  const [list, total] = await Promise.all([
+    auxiliaryDb.prepare(
+      `SELECT p.user_id AS discord_id,
+              (SELECT p2.user_name FROM punishments p2 WHERE p2.user_id = p.user_id ORDER BY p2.created_at DESC, p2.id DESC LIMIT 1) AS user_name,
+              MAX(p.created_at) AS last_seen_at,
+              COUNT(*) AS punishment_count,
+              SUM(CASE WHEN p.status='ACTIVE' AND (p.expires_at IS NULL OR p.expires_at > datetime('now')) THEN 1 ELSE 0 END) AS active_count
+       FROM punishments p WHERE p.user_name LIKE ? OR p.user_id LIKE ?
+       GROUP BY p.user_id ORDER BY last_seen_at DESC LIMIT ? OFFSET ?`,
+    ).bind(like, like, pageSize, offset).all<UserSummary>(),
+    auxiliaryDb.prepare('SELECT COUNT(DISTINCT p.user_id) AS n FROM punishments p WHERE p.user_name LIKE ? OR p.user_id LIKE ?').bind(like, like).first<{ n: number }>(),
+  ]);
+  const items = list.results ?? [];
+  if (items.length) {
+    const ids = items.map((row) => String(row.discord_id));
+    const users = await coreDb.prepare(`SELECT discord_id, avatar_hash FROM users WHERE discord_id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all<{ discord_id: string; avatar_hash: string | null }>();
+    const avatars = new Map((users.results ?? []).map((row) => [String(row.discord_id), row.avatar_hash ?? null]));
+    for (const row of items) row.avatar_hash = avatars.get(String(row.discord_id)) ?? null;
+  }
+  return { items, total: total?.n ?? 0 };
+}
+
+/** 跨库综合档案：核心用户资料 + 审核辅助库处罚明细/统计，在 Worker 合并。 */
+export async function getUserProfileWithAux(coreDb: D1Database, auxiliaryDb: D1Database, discordId: string) {
+  const user = await coreDb.prepare('SELECT * FROM users WHERE discord_id = ?').bind(discordId).first<{ avatar_hash?: string | null }>();
+  const punishments = (await auxiliaryDb.prepare(
+    `SELECT p.* FROM punishments p WHERE p.user_id = ? ORDER BY
+       CASE WHEN p.status='ACTIVE' AND (p.expires_at IS NULL OR p.expires_at > datetime('now')) THEN 0
+            WHEN p.status='ACTIVE' AND p.expires_at IS NOT NULL AND p.expires_at <= datetime('now') THEN 1
+            WHEN p.status='ENDED' THEN 2 ELSE 3 END ASC, p.created_at DESC, p.id DESC LIMIT 500`,
+  ).bind(discordId).all<Punishment>()).results ?? [];
+  await attachItems(auxiliaryDb, punishments);
+  for (const p of punishments) {
+    p.eff_status = effStatus(p);
+    (p as Punishment & { avatar_hash?: string | null }).avatar_hash = user?.avatar_hash ?? null;
+  }
+  const base = await auxiliaryDb.prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN p.status='ACTIVE' AND (p.expires_at IS NULL OR p.expires_at > datetime('now')) THEN 1 ELSE 0 END) AS active FROM punishments p WHERE p.user_id = ?").bind(discordId).first<{ total: number; active: number }>();
+  const typeRows = await auxiliaryDb.prepare('SELECT i.type AS type, COUNT(*) AS n FROM punishment_items i JOIN punishments p ON p.id = i.punishment_id WHERE p.user_id = ? GROUP BY i.type').bind(discordId).all<{ type: string; n: number }>();
+  const byType: Record<string, number> = { KICK: 0, WARN: 0, MUTE: 0, UNROLE: 0, CUSTOM: 0 };
+  for (const row of typeRows.results ?? []) byType[row.type] = row.n;
+  return { user, punishments, stats: { total: base?.total ?? 0, active: base?.active ?? 0, kick: byType.KICK, warn: byType.WARN, mute: byType.MUTE, unrole: byType.UNROLE, custom: byType.CUSTOM } };
 }

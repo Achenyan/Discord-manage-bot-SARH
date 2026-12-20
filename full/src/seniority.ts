@@ -1,3 +1,5 @@
+import { ensureAccount, getBalance, debit, refund, earn } from './seniority-accounts';
+import { accountDelta, commitSettlement, rejectIf, requireChange } from './settlement';
 /** 资历系统核心：账户、签到、抽奖、商店、身份组发放（叠加时长 / 永久 / 到期移除 / 失败退款待办）
  *
  * 设计要点：
@@ -8,10 +10,11 @@
  *  - 抽奖用 crypto.getRandomValues 做安全加权随机，绝不用 Math.random。
  */
 import { addMemberRole, getMemberRoles, removeMemberRole } from './discord';
-import { addAudit } from './db';
 import type { Env } from './types';
 import { getChickenShit, addChickenShit, formatJin } from './currency';
 import { addUserProp, getPropById } from './props';
+import { listPrizes, pickWeighted, type LotteryPrize, type PrizePool } from './seniority-prizes';
+export { listPrizes, type LotteryPrize, type PrizePool } from './seniority-prizes';
 
 // ---------------- 配置 ----------------
 export interface SeniorityConfig {
@@ -63,6 +66,10 @@ export interface SeniorityConfig {
   rp_jishi_duration_minutes: number;
   /** 红包鸡屎位领到的人获得多少斤鸡屎（默认 0.5） */
   rp_jishi_reward: number;
+  /** 红包手续费起征额度：红包总金额严格大于该值才收取；0 表示所有金额均超过门槛 */
+  red_packet_fee_threshold: number;
+  /** 红包手续费百分比（0-100 的整数，0=不收取） */
+  red_packet_fee_percent: number;
 }
 
 export async function getSeniorityConfig(db: D1Database, guildId: string): Promise<SeniorityConfig> {
@@ -97,14 +104,16 @@ export async function getSeniorityConfig(db: D1Database, guildId: string): Promi
     rp_jishi_role_id: String(row?.rp_jishi_role_id ?? ''),
     rp_jishi_duration_minutes: Number(row?.rp_jishi_duration_minutes ?? 0),
     rp_jishi_reward: Number(row?.rp_jishi_reward ?? 0.5),
+    red_packet_fee_threshold: num(row?.red_packet_fee_threshold, 0),
+    red_packet_fee_percent: num(row?.red_packet_fee_percent, 0),
   };
 }
 
 export async function setSeniorityConfig(db: D1Database, c: SeniorityConfig): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO seniority_config (guild_id, permission_role_id, checkin_amount, timezone, lottery_cost, announce_channel_id, test_mode, first_checkin_reward, activity_checkin_reward, activity_name, activity_blessing, activity_start, activity_end, notice_announcement, wardrobe_priv_role_id, wardrobe_free_role_ids, seniority_access, red_packet_enabled, red_packet_daily_limit, red_packet_max_count, red_packet_max_amount, red_packet_default_remarks, red_packet_lucky_role_id, red_packet_lucky_duration_minutes, rp_jishi_role_id, rp_jishi_duration_minutes, rp_jishi_reward, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      `INSERT INTO seniority_config (guild_id, permission_role_id, checkin_amount, timezone, lottery_cost, announce_channel_id, test_mode, first_checkin_reward, activity_checkin_reward, activity_name, activity_blessing, activity_start, activity_end, notice_announcement, wardrobe_priv_role_id, wardrobe_free_role_ids, seniority_access, red_packet_enabled, red_packet_daily_limit, red_packet_max_count, red_packet_max_amount, red_packet_default_remarks, red_packet_lucky_role_id, red_packet_lucky_duration_minutes, rp_jishi_role_id, rp_jishi_duration_minutes, rp_jishi_reward, red_packet_fee_threshold, red_packet_fee_percent, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
        ON CONFLICT(guild_id) DO UPDATE SET
          permission_role_id = excluded.permission_role_id,
          checkin_amount = excluded.checkin_amount,
@@ -132,6 +141,8 @@ export async function setSeniorityConfig(db: D1Database, c: SeniorityConfig): Pr
          rp_jishi_role_id = excluded.rp_jishi_role_id,
          rp_jishi_duration_minutes = excluded.rp_jishi_duration_minutes,
          rp_jishi_reward = excluded.rp_jishi_reward,
+         red_packet_fee_threshold = excluded.red_packet_fee_threshold,
+         red_packet_fee_percent = excluded.red_packet_fee_percent,
          updated_at = datetime('now')`
     )
     .bind(
@@ -161,7 +172,9 @@ export async function setSeniorityConfig(db: D1Database, c: SeniorityConfig): Pr
       Math.max(0, Math.floor(c.red_packet_lucky_duration_minutes || 0)),
       c.rp_jishi_role_id || '',
       Math.max(0, Math.floor(c.rp_jishi_duration_minutes || 0)),
-      Math.max(0, Number(c.rp_jishi_reward || 0))
+      Math.max(0, Number(c.rp_jishi_reward || 0)),
+      Math.max(0, Math.min(1000, Math.floor(c.red_packet_fee_threshold || 0))),
+      Math.max(0, Math.min(100, Math.floor(c.red_packet_fee_percent || 0)))
     )
     .run();
 }
@@ -222,89 +235,7 @@ export async function buildNoticeContent(env: Env, guildId: string): Promise<{ c
   return { content: (header1 + '暂无通知\n\n' + header2 + note).slice(0, 2000), roleIds };
 }
 
-// ---------------- 账户与流水 ----------------
-export async function ensureAccount(db: D1Database, guildId: string, userId: string): Promise<void> {
-  await db
-    .prepare("INSERT OR IGNORE INTO seniority_accounts (guild_id, user_id, balance, total_earned) VALUES (?, ?, 0, 0)")
-    .bind(guildId, userId)
-    .run();
-}
-
-export async function getBalance(db: D1Database, guildId: string, userId: string): Promise<number> {
-  const r = await db.prepare('SELECT balance FROM seniority_accounts WHERE guild_id = ? AND user_id = ?').bind(guildId, userId).first<{ balance: number }>();
-  return r?.balance ?? 0;
-}
-
-async function addLedger(db: D1Database, guildId: string, userId: string, delta: number, balanceAfter: number, reason: string, refType: string | null, refId: string | null): Promise<void> {
-  await db
-    .prepare('INSERT INTO seniority_ledger (guild_id, user_id, delta, balance_after, reason, ref_type, ref_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .bind(guildId, userId, delta, balanceAfter, reason, refType, refId)
-    .run();
-}
-
-/** 获得资历（同时累加 total_earned） */
-export async function earn(db: D1Database, guildId: string, userId: string, amount: number, reason: string, refType?: string | null, refId?: string | null): Promise<number> {
-  await ensureAccount(db, guildId, userId);
-  await db
-    .prepare("UPDATE seniority_accounts SET balance = balance + ?, total_earned = total_earned + ?, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?")
-    .bind(amount, amount, guildId, userId)
-    .run();
-  const bal = await getBalance(db, guildId, userId);
-  await addLedger(db, guildId, userId, amount, bal, reason, refType ?? null, refId ?? null);
-  return bal;
-}
-
-/** 退款（只加回余额，不计入累计获得） */
-export async function refund(db: D1Database, guildId: string, userId: string, amount: number, reason: string, refType?: string | null, refId?: string | null): Promise<number> {
-  await ensureAccount(db, guildId, userId);
-  await db
-    .prepare("UPDATE seniority_accounts SET balance = balance + ?, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?")
-    .bind(amount, guildId, userId)
-    .run();
-  const bal = await getBalance(db, guildId, userId);
-  await addLedger(db, guildId, userId, amount, bal, reason, refType ?? null, refId ?? null);
-  return bal;
-}
-
-/** 扣费：条件更新，余额不足则返回 ok=false（并发安全） */
-export async function debit(db: D1Database, guildId: string, userId: string, amount: number, reason: string, refType?: string | null, refId?: string | null): Promise<{ ok: boolean; balance: number }> {
-  await ensureAccount(db, guildId, userId);
-  const res = await db
-    .prepare("UPDATE seniority_accounts SET balance = balance - ?, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND balance >= ?")
-    .bind(amount, guildId, userId, amount)
-    .run();
-  if ((res.meta.changes ?? 0) === 0) return { ok: false, balance: await getBalance(db, guildId, userId) };
-  const bal = await getBalance(db, guildId, userId);
-  await addLedger(db, guildId, userId, -amount, bal, reason, refType ?? null, refId ?? null);
-  return { ok: true, balance: bal };
-}
-
-/** 扣费（批量版）：ensure + 条件扣款 + 读余额 合并为一次往返，成功后补一条流水。
- *  语义与 debit 完全一致，仅少两次网络往返。 */
-export async function debitBatched(db: D1Database, guildId: string, userId: string, amount: number, reason: string, refType?: string | null, refId?: string | null): Promise<{ ok: boolean; balance: number }> {
-  const [insRes, updRes, selRes] = await db.batch([
-    db.prepare('INSERT OR IGNORE INTO seniority_accounts (guild_id, user_id, balance, total_earned) VALUES (?, ?, 0, 0)').bind(guildId, userId),
-    db.prepare("UPDATE seniority_accounts SET balance = balance - ?, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND balance >= ?").bind(amount, guildId, userId, amount),
-    db.prepare('SELECT balance FROM seniority_accounts WHERE guild_id = ? AND user_id = ?').bind(guildId, userId),
-  ]);
-  void insRes;
-  const bal = Number(((selRes.results ?? [])[0] as { balance: number } | undefined)?.balance ?? 0);
-  if ((updRes.meta?.changes ?? 0) === 0) return { ok: false, balance: bal };
-  await addLedger(db, guildId, userId, -amount, bal, reason, refType ?? null, refId ?? null);
-  return { ok: true, balance: bal };
-}
-
-/** 加余额（批量版）：ensure + 加款 + 读余额 合并为一次往返，成功后补一条流水。 */
-export async function refundBatched(db: D1Database, guildId: string, userId: string, amount: number, reason: string, refType?: string | null, refId?: string | null): Promise<number> {
-  const [, , selRes] = await db.batch([
-    db.prepare('INSERT OR IGNORE INTO seniority_accounts (guild_id, user_id, balance, total_earned) VALUES (?, ?, 0, 0)').bind(guildId, userId),
-    db.prepare("UPDATE seniority_accounts SET balance = balance + ?, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?").bind(amount, guildId, userId),
-    db.prepare('SELECT balance FROM seniority_accounts WHERE guild_id = ? AND user_id = ?').bind(guildId, userId),
-  ]);
-  const bal = Number(((selRes.results ?? [])[0] as { balance: number } | undefined)?.balance ?? 0);
-  await addLedger(db, guildId, userId, amount, bal, reason, refType ?? null, refId ?? null);
-  return bal;
-}
+export * from './seniority-accounts';
 
 // ---------------- 业务日期（按配置时区） ----------------
 export function businessDate(tz: string, at: Date = new Date()): string {
@@ -376,63 +307,6 @@ export async function doCheckin(env: Env, guildId: string, userId: string): Prom
   return { ok: true, message: lines.join('\n'), balance: bal, baseReward, firstReward, activityReward, activityName: cfg.activity_name };
 }
 
-// ---------------- 安全随机 ----------------
-function secureRandomInt(maxExclusive: number): number {
-  if (maxExclusive <= 0) return 0;
-  const range = maxExclusive >>> 0;
-  const limit = Math.floor(0x100000000 / range) * range;
-  const buf = new Uint32Array(1);
-  let x = 0;
-  do {
-    crypto.getRandomValues(buf);
-    x = buf[0];
-  } while (x >= limit);
-  return x % range;
-}
-
-// ---------------- 奖品 ----------------
-export interface LotteryPrize {
-  id: number;
-  guild_id: string;
-  name: string;
-  /** 奖励身份组 ID；为 null 表示“未中奖”（不发放身份组） */
-  role_id: string | null;
-  weight: number;
-  duration_minutes: number | null;
-  announce: number;
-  enabled: number;
-  /** 抽中时额外给多少斤鸡屎（0 = 不给） */
-  jishi_amount: number;
-  /** 奖池：ZILI=资历奖池（默认），JISHI=鸡屎奖池 */
-  pool: string;
-  /** 奖品类别：ROLE=奖励身份组（默认）/ PROP=道具 */
-  prize_type: string;
-  /** 道具奖品：道具 ID（0=未配置） */
-  prop_id: number;
-  /** 道具奖品：发放数量 */
-  prop_quantity: number;
-}
-
-export type PrizePool = 'ZILI' | 'JISHI';
-
-export async function listPrizes(db: D1Database, guildId: string, onlyEnabled = false, pool: PrizePool = 'ZILI'): Promise<LotteryPrize[]> {
-  const sql = onlyEnabled
-    ? 'SELECT * FROM seniority_lottery_prizes WHERE guild_id = ? AND pool = ? AND enabled = 1 ORDER BY id ASC'
-    : 'SELECT * FROM seniority_lottery_prizes WHERE guild_id = ? AND pool = ? ORDER BY id ASC';
-  return db.prepare(sql).bind(guildId, pool).all<LotteryPrize>().then((r) => r.results ?? []);
-}
-
-function pickWeighted(list: LotteryPrize[]): LotteryPrize | null {
-  if (!list.length) return null;
-  const total = list.reduce((a, p) => a + Math.max(0, p.weight), 0);
-  if (total <= 0) return list[secureRandomInt(list.length)];
-  let r = secureRandomInt(total);
-  for (const p of list) {
-    r -= Math.max(0, p.weight);
-    if (r < 0) return p;
-  }
-  return list[list.length - 1];
-}
 
 // ---------------- 身份组发放（叠加 / 永久 / 台账） ----------------
 interface GrantOutcome {
@@ -807,6 +681,7 @@ export async function doLotteryBatch(env: Env, guildId: string, userId: string, 
 
 // ---------------- 商店 ----------------
 export interface ShopItem {
+  farm_config_version?: number;
   id: number;
   guild_id: string;
   /** 所属商店：seniority=原资历商店（默认）/ farm=农场商店 */
@@ -1668,6 +1543,8 @@ export interface RedPacket {
   has_jishi: number;
   /** 鸡屎被谁抽走（空=还没抽到） */
   jishi_taken_by: string | null;
+  /** 创建红包时的幂等操作标识（旧记录为空字符串） */
+  operation_id?: string;
 }
 
 function rand01(): number {
@@ -1683,8 +1560,23 @@ export function pickDefaultRemark(raw: string): string {
   return list[Math.floor(rand01() * list.length) % list.length];
 }
 
+/** 红包手续费：仅当红包总金额严格大于门槛且费率>0时，按总金额×费率四舍五入到整数资历。 */
+export function calculateRedPacketFee(amount: number, threshold: number, percent: number): number {
+  const total = Number(amount);
+  const limit = Number(threshold);
+  const pct = Number(percent);
+  if (!Number.isFinite(total) || total <= 0) return 0;
+  if (!Number.isFinite(pct) || pct <= 0) return 0;
+  if (!Number.isFinite(limit) || total <= limit) return 0;
+  return Math.max(0, Math.round((total * Math.min(100, pct)) / 100));
+}
+
 export async function getRedPacket(db: D1Database, guildId: string, id: number): Promise<RedPacket | null> {
   return db.prepare('SELECT * FROM seniority_red_packets WHERE id = ? AND guild_id = ?').bind(id, guildId).first<RedPacket>();
+}
+
+export async function getRedPacketByOperation(db: D1Database, guildId: string, operationId: string): Promise<RedPacket | null> {
+  return db.prepare('SELECT * FROM seniority_red_packets WHERE guild_id = ? AND operation_id = ?').bind(guildId, operationId).first<RedPacket>();
 }
 
 export async function createRedPacket(
@@ -1698,8 +1590,18 @@ export async function createRedPacket(
   day: string,
   cfg: SeniorityConfig,
   unlimitedDaily = false,
-  withJishi = false
-): Promise<{ ok: boolean; message: string; id?: number }> {
+  withJishi = false,
+  operationId = ''
+): Promise<{ ok: boolean; message: string; id?: number; fee?: number; totalCost?: number; duplicate?: boolean }> {
+  const opId = String(operationId || '').trim() || crypto.randomUUID();
+  const sameOperation = async (existing: RedPacket | null, fee: number, totalCost: number): Promise<{ ok: boolean; message: string; id?: number; fee?: number; totalCost?: number; duplicate?: boolean } | null> => {
+    if (!existing) return null;
+    if (existing.sender_id !== senderId || Number(existing.total_amount) !== amount || Number(existing.total_count) !== count || Number(existing.has_jishi ?? 0) !== (withJishi ? 1 : 0)) {
+      return { ok: false, message: '红包请求标识已被其他操作使用，请重新发起', fee, totalCost };
+    }
+    return { ok: true, message: 'ok', id: Number(existing.id), fee, totalCost, duplicate: true };
+  };
+
   if (cfg.red_packet_enabled !== 1) return { ok: false, message: '红包系统未启用' };
   // 所有者（服务器 owner）不受个数上限与每日上限限制，最多 999 个
   const maxCount = unlimitedDaily ? 999 : Math.max(1, Math.min(99, cfg.red_packet_max_count || 99));
@@ -1709,6 +1611,10 @@ export async function createRedPacket(
   }
   if (!Number.isInteger(amount) || amount < 1 || amount > maxAmount) return { ok: false, message: `红包金额须为 1-${maxAmount} 的整数` };
   if (amount < count) return { ok: false, message: '金额不能小于个数（每人至少领 1 资历）' };
+  const fee = calculateRedPacketFee(amount, cfg.red_packet_fee_threshold, cfg.red_packet_fee_percent);
+  const totalCost = amount + fee;
+  const prior = await sameOperation(await getRedPacketByOperation(env.DB, guildId, opId), fee, totalCost);
+  if (prior) return prior;
   // 塞鸡屎：必须配好身份组与时长，且发红包的人要有 1 斤鸡屎
   if (withJishi) {
     if (!cfg.rp_jishi_role_id || !(cfg.rp_jishi_duration_minutes > 0)) {
@@ -1718,21 +1624,103 @@ export async function createRedPacket(
     if (shit < 1) return { ok: false, message: `鸡屎不足：塞鸡屎需要 1 斤，你当前 ${formatJin(shit)} 斤` };
   }
   const daily = cfg.red_packet_daily_limit || 0;
+  const dailyApplies = daily > 0 && !unlimitedDaily;
   if (daily > 0 && !unlimitedDaily) {
     const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM seniority_red_packets WHERE guild_id = ? AND sender_id = ? AND day = ?').bind(guildId, senderId, day).first<{ n: number }>();
     if (Number(row?.n ?? 0) >= daily) return { ok: false, message: `今天最多发 ${daily} 个红包` };
   }
-  const d = await debit(env.DB, guildId, senderId, amount, `发红包（${count} 个）`, 'REDPACKET', null);
-  if (!d.ok) return { ok: false, message: `资历不足，发这个红包需要 ${amount} 资历` };
+  const debitReason = fee > 0 ? `发红包（${count} 个，手续费 ${fee}）` : `发红包（${count} 个）`;
+  const withJishiFlag = withJishi ? 1 : 0;
+  const insufficientFunds = {
+    ok: false,
+    message: fee > 0
+      ? `资历不足，发这个红包需要 ${amount} 资历红包金额 + ${fee} 资历手续费，共 ${totalCost} 资历`
+      : `资历不足，发这个红包需要 ${amount} 资历`,
+    fee,
+    totalCost,
+  };
+  // 第一条只在余额、当日限额、鸡屎库存全部满足时创建红包；后续每条都绑定 operation_id，
+  // 任何依赖写入缺失都由末尾 guard 主动报错，让 D1 把整批（红包、余额、手续费、鸡屎、双流水）一起回滚。
+  const createSql =
+    "INSERT INTO seniority_red_packets (guild_id, sender_id, sender_name, remark, total_count, total_amount, remaining_count, remaining_amount, status, day, has_jishi, operation_id) " +
+    "SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ? " +
+    'WHERE EXISTS (SELECT 1 FROM seniority_accounts a WHERE a.guild_id = ? AND a.user_id = ? AND a.balance >= ?) ' +
+    'AND (? = 0 OR (SELECT COUNT(*) FROM seniority_red_packets rp WHERE rp.guild_id = ? AND rp.sender_id = ? AND rp.day = ?) < ?) ' +
+    'AND (? = 0 OR EXISTS (SELECT 1 FROM chicken_shit cs WHERE cs.guild_id = ? AND cs.user_id = ? AND cs.amount >= 1)) ' +
+    'RETURNING id';
+  const statements: D1PreparedStatement[] = [
+    env.DB.prepare(createSql).bind(
+      guildId, senderId, senderName, remark, count, amount, count, amount, day, withJishiFlag, opId,
+      guildId, senderId, totalCost,
+      dailyApplies ? 1 : 0, guildId, senderId, day, daily,
+      withJishiFlag, guildId, senderId
+    ),
+    env.DB.prepare(
+      "UPDATE seniority_accounts SET balance = balance - ?, updated_at = datetime('now') " +
+      'WHERE guild_id = ? AND user_id = ? AND balance >= ? ' +
+      'AND EXISTS (SELECT 1 FROM seniority_red_packets p WHERE p.guild_id = ? AND p.operation_id = ? AND p.sender_id = ?)'
+    ).bind(totalCost, guildId, senderId, totalCost, guildId, opId, senderId),
+    env.DB.prepare(
+      "INSERT INTO seniority_ledger (guild_id, user_id, delta, balance_after, reason, ref_type, ref_id) " +
+      'SELECT p.guild_id, p.sender_id, ?, a.balance, ?, \'REDPACKET\', p.operation_id ' +
+      'FROM seniority_red_packets p ' +
+      'JOIN seniority_accounts a ON a.guild_id = p.guild_id AND a.user_id = p.sender_id ' +
+      'WHERE p.guild_id = ? AND p.operation_id = ? AND p.sender_id = ? AND changes() = 1'
+    ).bind(-totalCost, debitReason, guildId, opId, senderId),
+  ];
   if (withJishi) {
-    const left = await addChickenShit(env, guildId, senderId, -1, '发红包塞鸡屎');
-    if (left < 0) return { ok: false, message: '鸡屎不足，未能扣掉 1 斤' };
+    statements.push(
+      env.DB.prepare(
+        "UPDATE chicken_shit SET amount = amount - 1, updated_at = datetime('now') " +
+        'WHERE guild_id = ? AND user_id = ? AND amount >= 1 ' +
+        'AND EXISTS (SELECT 1 FROM seniority_red_packets p WHERE p.guild_id = ? AND p.operation_id = ? AND p.sender_id = ?) ' +
+        'AND EXISTS (SELECT 1 FROM seniority_ledger l WHERE l.guild_id = ? AND l.user_id = ? AND l.ref_type = \'REDPACKET\' AND l.ref_id = ?)'
+      ).bind(guildId, senderId, guildId, opId, senderId, guildId, senderId, opId),
+      env.DB.prepare(
+        "INSERT INTO chicken_shit_ledger (guild_id, user_id, delta, balance_after, reason, operation_id) " +
+        "SELECT p.guild_id, p.sender_id, -1, cs.amount, '发红包塞鸡屎', ? " +
+        'FROM seniority_red_packets p ' +
+        'JOIN chicken_shit cs ON cs.guild_id = p.guild_id AND cs.user_id = p.sender_id ' +
+        'WHERE p.guild_id = ? AND p.operation_id = ? AND p.sender_id = ? AND changes() = 1'
+      ).bind(opId, guildId, opId, senderId)
+    );
   }
-  const res = await env.DB
-    .prepare("INSERT INTO seniority_red_packets (guild_id, sender_id, sender_name, remark, total_count, total_amount, remaining_count, remaining_amount, status, day, has_jishi) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)")
-    .bind(guildId, senderId, senderName, remark, count, amount, count, amount, day, withJishi ? 1 : 0)
-    .run();
-  return { ok: true, message: 'ok', id: Number((res.meta as { last_row_id?: number }).last_row_id ?? 0) };
+  // 无实际红包（正常抢占失败）时直接放行；只要红包已创建，任何预期扣款/流水缺失都必须回滚整批。
+  statements.push(
+    rejectIf(env.DB,
+      'EXISTS (SELECT 1 FROM seniority_red_packets p WHERE p.guild_id = ? AND p.operation_id = ?) ' +
+      'AND (' +
+      "NOT EXISTS (SELECT 1 FROM seniority_ledger l WHERE l.guild_id = ? AND l.user_id = ? AND l.ref_type = 'REDPACKET' AND l.ref_id = ?) " +
+      'OR (? = 1 AND NOT EXISTS (SELECT 1 FROM chicken_shit_ledger c WHERE c.guild_id = ? AND c.user_id = ? AND c.operation_id = ?))' +
+      ')'
+    ).bind(guildId, opId, guildId, senderId, opId, withJishiFlag, guildId, senderId, opId)
+  );
+
+  let results: D1Result[];
+  try {
+    results = await env.DB.batch(statements);
+  } catch (e) {
+    const existing = await getRedPacketByOperation(env.DB, guildId, opId).catch(() => null);
+    const replay = await sameOperation(existing, fee, totalCost);
+    if (replay?.ok) return replay;
+    console.error('[redpacket] atomic create failed; all writes rolled back', e);
+    return { ok: false, message: '发红包失败，未扣除资历、手续费或道具，请稍后重试', fee, totalCost };
+  }
+
+  const packetId = Number(((results[0]?.results ?? [])[0] as { id?: number } | undefined)?.id ?? results[0]?.meta?.last_row_id ?? 0);
+  if (packetId > 0) return { ok: true, message: 'ok', id: packetId, fee, totalCost };
+
+  // 条件插入未产生红包：重新读取当前状态，区分并发抢占后的余额/鸡屎/当日限额不足。
+  if (withJishi) {
+    const shitNow = await getChickenShit(env, guildId, senderId);
+    if (shitNow < 1) return { ok: false, message: `鸡屎不足：塞鸡屎需要 1 斤，你当前 ${formatJin(shitNow)} 斤`, fee, totalCost };
+  }
+  if (dailyApplies) {
+    const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM seniority_red_packets WHERE guild_id = ? AND sender_id = ? AND day = ?').bind(guildId, senderId, day).first<{ n: number }>();
+    if (Number(row?.n ?? 0) >= daily) return { ok: false, message: `今天最多发 ${daily} 个红包`, fee, totalCost };
+  }
+  if ((await getBalance(env.DB, guildId, senderId)) < totalCost) return insufficientFunds;
+  return { ok: false, message: '发红包失败，未扣除资历、手续费或道具，请稍后重试', fee, totalCost };
 }
 
 export async function grabRedPacket(env: Env, guildId: string, userId: string, packetId: number): Promise<{ ok: boolean; message: string; amount?: number; remaining?: number; jishi?: boolean; roleId?: string; jishiTotal?: number }> {
@@ -1761,46 +1749,46 @@ export async function grabRedPacket(env: Env, guildId: string, userId: string, p
       const cap = Math.max(1, Math.min(Math.floor(avg * 2), maxTake));
       take = Math.max(1, Math.min(1 + Math.floor(rand01() * cap), cap, maxTake));
     }
-    const ins = await env.DB
-      .prepare('INSERT OR IGNORE INTO seniority_red_packet_claims (packet_id, user_id, amount) VALUES (?, ?, ?)')
-      .bind(packetId, userId, take)
-      .run();
-    if (((ins.meta as { changes?: number }).changes ?? 0) === 0) return { ok: false, message: '你已经抢过这个红包了' };
-    // 并发守卫必须钉在读到的「快照」上：remaining_count / remaining_amount 任何一个被别人的请求改过，
-    // 本次就作废重来。只校验「还够分」是不够的——10 个人同时点，每人各自按旧快照分一份，
-    // 张数会被扣光但金额还剩一堆（线上出现过 200 元 2 个红包，两人领走 176、余额 24 蒸发）。
-    const upd = isJishi
-      ? await env.DB
-          .prepare(
-            'UPDATE seniority_red_packets SET remaining_count = remaining_count - 1, jishi_taken_by = ?' +
-              ' WHERE id = ? AND remaining_count = ? AND remaining_amount = ? AND remaining_count >= 1 AND jishi_taken_by IS NULL AND remaining_amount >= remaining_count - 1'
-          )
-          .bind(userId, packetId, cnt, rem)
-          .run()
-      : await env.DB
-          .prepare(
-            'UPDATE seniority_red_packets SET remaining_count = remaining_count - 1, remaining_amount = remaining_amount - ?' +
-              ' WHERE id = ? AND remaining_count = ? AND remaining_amount = ? AND remaining_count >= 1 AND remaining_amount - ? >= remaining_count - 1'
-          )
-          .bind(take, packetId, cnt, rem, take)
-          .run();
-    if (((upd.meta as { changes?: number }).changes ?? 0) === 0) {
-      await env.DB.prepare('DELETE FROM seniority_red_packet_claims WHERE packet_id = ? AND user_id = ?').bind(packetId, userId).run();
-      continue; // 快照过期，重读后按新余额重新分
+    const db = env.DB;
+    const jishiCfg = isJishi ? await getSeniorityConfig(db, guildId) : null;
+    const reward = Math.max(0, Number(jishiCfg?.rp_jishi_reward || 0));
+    const statements = [
+      db.prepare(`UPDATE seniority_red_packets SET remaining_count = remaining_count - 1, remaining_amount = ?,
+        jishi_taken_by = COALESCE(?, jishi_taken_by), status = CASE WHEN remaining_count = 1 THEN 'DONE' ELSE 'OPEN' END
+        WHERE id=? AND guild_id=? AND status='OPEN' AND created_at > datetime('now','-12 hours')
+        AND remaining_count=? AND remaining_amount=? AND (?=0 OR jishi_taken_by IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM seniority_red_packet_claims WHERE packet_id=? AND user_id=?)`)
+        .bind(cnt===1 ? 0 : rem-take, isJishi ? userId : null, packetId,guildId,cnt,rem,Number(isJishi),packetId,userId),
+      requireChange(db),
+      db.prepare('INSERT INTO seniority_red_packet_claims (packet_id,user_id,amount) VALUES (?,?,?)').bind(packetId,userId,take),
+      requireChange(db),
+    ];
+    if (!isJishi) {
+      statements.push(...accountDelta(db,guildId,userId,take,`抢红包：${p.remark}`.slice(0,60),'REDPACKET',String(packetId),take));
+    } else {
+      if (cnt===1 && rem>0) statements.push(...accountDelta(db,guildId,p.sender_id,rem,`红包鸡屎位剩余退款：${p.remark}`.slice(0,60),'REDPACKET',String(packetId)));
+      if (reward>0) statements.push(
+        db.prepare(`INSERT INTO chicken_shit (guild_id,user_id,amount,updated_at) VALUES (?,?,?,datetime('now'))
+          ON CONFLICT(guild_id,user_id) DO UPDATE SET amount=amount+excluded.amount, updated_at=datetime('now')`).bind(guildId,userId,reward),
+        requireChange(db),
+        db.prepare(`INSERT INTO chicken_shit_ledger (guild_id,user_id,delta,balance_after,reason)
+          SELECT guild_id,user_id,?,amount,'红包鸡屎奖励' FROM chicken_shit WHERE guild_id=? AND user_id=?`).bind(reward,guildId,userId),
+        requireChange(db),
+        db.prepare('SELECT amount FROM chicken_shit WHERE guild_id=? AND user_id=?').bind(guildId,userId),
+      );
     }
-    if (isJishi) {
-      // 鸡屎位：这 1 斤在发红包时就已扣掉并销毁；中奖者按后台配置拿奖励鸡屎（默认 0.5 斤）+ 限时身份组
-      const jishiCfg = await getSeniorityConfig(env.DB, guildId);
-      const reward = Math.max(0, Number(jishiCfg.rp_jishi_reward || 0));
-      let jishiTotal = 0;
-      if (reward > 0) {
-        try {
-          jishiTotal = await addChickenShit(env, guildId, userId, reward, '红包鸡屎奖励');
-        } catch (e) {
-          console.error('[redpacket] jishi reward failed', e);
-        }
-      }
-      const roleId = String(jishiCfg.rp_jishi_role_id || '');
+    const rows = await commitSettlement(db,statements);
+    if (!rows) {
+      const state = await db.prepare(`SELECT created_at <= datetime('now','-12 hours') AS expired,
+        EXISTS(SELECT 1 FROM seniority_red_packet_claims WHERE packet_id=? AND user_id=?) AS claimed
+        FROM seniority_red_packets WHERE id=? AND guild_id=?`).bind(packetId,userId,packetId,guildId).first<{expired:number;claimed:number}>();
+      if (state?.claimed) return {ok:false,message:'你已经抢过这个红包了'};
+      if (state?.expired) return {ok:false,message:'红包已过期'};
+      continue;
+    }
+    if (!isJishi) return {ok:true,message:'ok',amount:take,remaining:cnt-1};
+    const jishiTotal = reward>0 ? Number((rows.at(-1)?.results[0] as {amount:number})?.amount || 0) : 0;
+      const roleId = String(jishiCfg?.rp_jishi_role_id || '');
       let roleOk = false;
       if (roleId) {
         try {
@@ -1810,61 +1798,7 @@ export async function grabRedPacket(env: Env, guildId: string, userId: string, p
           console.error('[redpacket] jishi role failed', e);
         }
       }
-      await env.DB.prepare("UPDATE seniority_red_packet_claims SET amount = 0 WHERE packet_id = ? AND user_id = ?").bind(packetId, userId).run();
-      const afterJ = await env.DB
-        .prepare('SELECT remaining_count, remaining_amount FROM seniority_red_packets WHERE id = ?')
-        .bind(packetId)
-        .first<{ remaining_count: number; remaining_amount: number }>();
-      const leftCntJ = Number(afterJ?.remaining_count ?? 0);
-      const leftAmtJ = Number(afterJ?.remaining_amount ?? 0);
-      if (leftCntJ <= 0) {
-        // 收尾：鸡屎位不需要发资历，剩余金额退回发红包的人
-        if (leftAmtJ > 0) {
-          const give = await env.DB
-            .prepare('UPDATE seniority_red_packets SET remaining_amount = remaining_amount - ? WHERE id = ? AND remaining_amount >= ?')
-            .bind(leftAmtJ, packetId, leftAmtJ)
-            .run();
-          if (((give.meta as { changes?: number }).changes ?? 0) === 1) {
-            await refund(env.DB, guildId, p.sender_id, leftAmtJ, `红包鸡屎位剩余退款：${p.remark}`.slice(0, 60), 'REDPACKET', String(packetId)).catch(() => null);
-          }
-        }
-        await env.DB.prepare("UPDATE seniority_red_packets SET status = 'DONE' WHERE id = ?").bind(packetId).run();
-      }
-      return { ok: true, message: 'jishi', amount: 0, remaining: Math.max(0, leftCntJ), jishi: true, roleId: roleOk ? roleId : undefined, jishiTotal };
-    }
-    try {
-      await earn(env.DB, guildId, userId, take, `抢红包：${p.remark}`.slice(0, 60), 'REDPACKET', String(packetId));
-    } catch (e) {
-      // 入账失败就把红包恢复原样，避免「钱扣了但没到账」
-      await env.DB
-        .prepare('UPDATE seniority_red_packets SET remaining_count = remaining_count + 1, remaining_amount = remaining_amount + ? WHERE id = ?')
-        .bind(take, packetId)
-        .run();
-      await env.DB.prepare('DELETE FROM seniority_red_packet_claims WHERE packet_id = ? AND user_id = ?').bind(packetId, userId).run();
-      console.error('[redpacket] earn failed', e);
-      return { ok: false, message: '领取失败，请再点一次' };
-    }
-    // 收尾：张数领完后若还有零头（历史数据或极端并发），补给本次领取者，绝不让金额蒸发
-    const after = await env.DB
-      .prepare('SELECT remaining_count, remaining_amount FROM seniority_red_packets WHERE id = ?')
-      .bind(packetId)
-      .first<{ remaining_count: number; remaining_amount: number }>();
-    const leftCnt = Number(after?.remaining_count ?? 0);
-    let bonus = 0;
-    const leftAmt = Number(after?.remaining_amount ?? 0);
-    if (leftCnt <= 0 && leftAmt > 0) {
-      const give = await env.DB
-        .prepare('UPDATE seniority_red_packets SET remaining_amount = remaining_amount - ? WHERE id = ? AND remaining_amount >= ?')
-        .bind(leftAmt, packetId, leftAmt)
-        .run();
-      if (((give.meta as { changes?: number }).changes ?? 0) === 1) {
-        await env.DB.prepare('UPDATE seniority_red_packet_claims SET amount = amount + ? WHERE packet_id = ? AND user_id = ?').bind(leftAmt, packetId, userId).run();
-        await earn(env.DB, guildId, userId, leftAmt, `抢红包零头：${p.remark}`.slice(0, 60), 'REDPACKET', String(packetId)).catch(() => null);
-        bonus = leftAmt;
-      }
-    }
-    if (leftCnt <= 0) await env.DB.prepare("UPDATE seniority_red_packets SET status = 'DONE' WHERE id = ?").bind(packetId).run();
-    return { ok: true, message: 'ok', amount: take + bonus, remaining: Math.max(0, leftCnt) };
+      return { ok: true, message: 'jishi', amount: 0, remaining: Math.max(0, cnt - 1), jishi: true, roleId: roleOk ? roleId : undefined, jishiTotal };
   }
   return { ok: false, message: '太多人同时抢了，再点一次' };
 }
@@ -1892,9 +1826,14 @@ export async function processDueRedPackets(env: Env): Promise<{ processed: numbe
     .all<RedPacket>();
   let n = 0;
   for (const p of rows.results ?? []) {
-    const upd = await env.DB.prepare("UPDATE seniority_red_packets SET status = 'REFUNDED' WHERE id = ? AND status = 'OPEN'").bind(p.id).run();
-    if (((upd.meta as { changes?: number }).changes ?? 0) === 0) continue;
-    await refund(env.DB, p.guild_id, p.sender_id, p.remaining_amount, `红包超时退款：${p.remark}`.slice(0, 60), 'REDPACKET', String(p.id));
+    const done = await commitSettlement(env.DB,[
+      env.DB.prepare(`UPDATE seniority_red_packets SET status='REFUNDED' WHERE id=? AND guild_id=? AND status='OPEN'
+        AND remaining_count=? AND remaining_amount=? AND created_at <= datetime('now','-12 hours')`)
+        .bind(p.id,p.guild_id,p.remaining_count,p.remaining_amount),
+      requireChange(env.DB),
+      ...accountDelta(env.DB,p.guild_id,p.sender_id,p.remaining_amount,`红包超时退款：${p.remark}`.slice(0,60),'REDPACKET',String(p.id)),
+    ]);
+    if (!done) continue;
     n++;
     if (!env.BOT_TOKEN || !p.channel_id || !p.message_id) continue;
     try {

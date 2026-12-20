@@ -1,0 +1,64 @@
+{
+  "id": "brewing-assets",
+  "title": "酿酒素材库存",
+  "status": "仅素材入库，酿酒玩法与数值待定",
+  "createdAt": "2026-12-20",
+  "items": [
+    {
+      "id": "wine_bottle_foot_soak",
+      "name": "洗脚用红酒",
+      "type": "wine_product",
+      "file": "wine_bottle_foot_soak.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 1309,
+      "sha256": "8872522861d7be596af81bf34cf05511c1c9fb1671dccbb5a1362980145c14d9",
+      "source": "svg素材/02_农资与园艺工具/wine_bottle_icons/png/wine_bottle_foot_soak.png"
+    },
+    {
+      "id": "wine_bottle_lafite_1944_82",
+      "name": "1944+82年拉菲",
+      "aliases": ["1944+82年拉菲葡萄酒"],
+      "type": "wine_product",
+      "file": "wine_bottle_lafite_1944_82.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 1259,
+      "sha256": "076390bd7464666645a7d3850802b71259d34465e683c14adbd229a811a3fee4",
+      "source": "svg素材/02_农资与园艺工具/wine_bottle_icons/png/wine_bottle_lafite_1944_82.png"
+    },
+    {
+      "id": "wine_bottle_manshanhong",
+      "name": "满山红葡萄酒",
+      "type": "wine_product",
+      "file": "wine_bottle_manshanhong.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 1400,
+      "sha256": "fa926b83c9fbd4aaf05af6c821f007a395a3d905c6b4decb74529ec053196988",
+      "source": "svg素材/02_农资与园艺工具/wine_bottle_icons/png/wine_bottle_manshanhong.png"
+    },
+    {
+      "id": "brewing_barrel",
+      "name": "工作站酿酒桶",
+      "type": "workstation",
+      "file": "brewing_barrel_pixel_512.png",
+      "width": 1090,
+      "height": 1080,
+      "bytes": 486286,
+      "sha256": "1a908f73d9197e4a535a0cc864f20b524b6b7a2b72e6b6607367f95691e2d8e2",
+      "source": "用户上传：87AC8BC9B16ABDB25FD263F9D9B7ABB2.jpg（修正版酿酒站贴图，去黑底转透明 PNG）"
+    },
+    {
+      "id": "indescribable_food",
+      "name": "不可描述的食物",
+      "type": "fallback_product",
+      "file": "indescribable_food.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 2745,
+      "sha256": "1631dbb81d5467807dc2f62b19599bb31c149e9772fe30c58f59641d6496e0b7",
+      "source": "用户上传：indescribable_food.png"
+    }
+  ]
+}

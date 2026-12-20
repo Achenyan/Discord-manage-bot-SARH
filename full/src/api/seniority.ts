@@ -29,6 +29,7 @@ import {
 import { listTasks, saveTask, deleteTask, listHeatPushes, confirmHeatPush, rejectHeatPush } from '../tasks';
 import type { Env } from '../types';
 import { listProps, getPropById } from '../props';
+import { listPropEffectTypes } from '../prop-effect-types';
 
 const ID_RE = /^\d{6,25}$/;
 
@@ -82,9 +83,9 @@ export async function handleGetConfig(request: Request, env: Env): Promise<Respo
     listPrizes(env.DB, gid, false, 'JISHI'),
     listShopItems(env.DB, gid),
     env.DB.prepare('SELECT COUNT(*) AS n FROM moderators').first<{ n: number }>(),
-    listProps(env.DB, gid).catch(() => []),
+    listProps(env.DB, gid),
   ]);
-  return json({ config, prizes, jishi_prizes: jishiPrizes, items, props, test_recipient_count: modRow?.n ?? 0 });
+  return json({ config, prizes, jishi_prizes: jishiPrizes, items, props, effect_types: listPropEffectTypes(), test_recipient_count: modRow?.n ?? 0 });
 }
 
 /** PUT /api/seniority/config */
@@ -187,6 +188,10 @@ export async function handleSaveConfig(request: Request, env: Env): Promise<Resp
   // 红包鸡屎位奖励斤数（默认 0.5；0 = 只给身份组不给鸡屎）
   const jishiReward = b.rp_jishi_reward === undefined ? current.rp_jishi_reward : numOrNull(b.rp_jishi_reward) ?? 0.5;
   if (!Number.isFinite(jishiReward) || jishiReward < 0 || jishiReward > 100) return jsonError(400, '红包鸡屎奖励须为 0-100 斤');
+  const rpFeeThreshold = b.red_packet_fee_threshold === undefined ? current.red_packet_fee_threshold : numOrNull(b.red_packet_fee_threshold) ?? 0;
+  if (!Number.isInteger(rpFeeThreshold) || rpFeeThreshold < 0 || rpFeeThreshold > 1000) return jsonError(400, '红包手续费起征金额须为 0-1000 的整数');
+  const rpFeePercent = b.red_packet_fee_percent === undefined ? current.red_packet_fee_percent : numOrNull(b.red_packet_fee_percent) ?? 0;
+  if (!Number.isInteger(rpFeePercent) || rpFeePercent < 0 || rpFeePercent > 100) return jsonError(400, '红包手续费比例须为 0-100 的整数（%）');
 
   await setSeniorityConfig(env.DB, {
     guild_id: gid,
@@ -216,6 +221,8 @@ export async function handleSaveConfig(request: Request, env: Env): Promise<Resp
     rp_jishi_role_id: jishiRole,
     rp_jishi_duration_minutes: jishiMinutes,
     rp_jishi_reward: Math.round(jishiReward * 100) / 100,
+    red_packet_fee_threshold: rpFeeThreshold,
+    red_packet_fee_percent: rpFeePercent,
   });
   if (newTestMode !== current.test_mode) {
     await addAudit(env.DB, {

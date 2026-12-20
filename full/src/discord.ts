@@ -150,6 +150,24 @@ export async function clearMemberTimeout(botToken: string, guildId: string, user
   return { ok: res.ok, status: res.status };
 }
 
+/** 读取成员当前的禁言（Timeout）到期时间；无禁言时 until 为 null。 */
+export async function getMemberTimeoutUntil(botToken: string, guildId: string, userId: string): Promise<{ ok: boolean; status: number; until: string | null }> {
+  const res = await discordApi('GET', `/guilds/${guildId}/members/${userId}`, { botToken });
+  if (!res.ok) return { ok: false, status: res.status, until: null };
+  const m = (await res.json().catch(() => ({}))) as { communication_disabled_until?: string | null };
+  return { ok: true, status: res.status, until: m.communication_disabled_until || null };
+}
+
+/** 设置成员的禁言（Timeout）到期时间（ISO8601）。 */
+export async function setMemberTimeout(botToken: string, guildId: string, userId: string, untilIso: string): Promise<{ ok: boolean; status: number }> {
+  const res = await discordApi('PATCH', `/guilds/${guildId}/members/${userId}`, {
+    botToken,
+    body: { communication_disabled_until: untilIso },
+  });
+  if (!res.ok) console.error('[discord] setMemberTimeout failed:', res.status);
+  return { ok: res.ok, status: res.status };
+}
+
 /** 解除封禁 */
 export async function unbanMember(botToken: string, guildId: string, userId: string): Promise<{ ok: boolean; status: number }> {
   const res = await discordApi('DELETE', `/guilds/${guildId}/bans/${userId}`, { botToken });

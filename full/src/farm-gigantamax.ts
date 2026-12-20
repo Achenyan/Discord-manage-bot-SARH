@@ -1,25 +1,91 @@
-/** FS农场 · 极巨化：四作物雕像定义、独立雕像仓库与九宫格常量 */
+/** FS农场 · 极巨化：作物注册表派生的雕像定义、独立雕像仓库与九宫格常量 */
+import { FARM_CROP_NAMES, FARM_CROP_REGISTRY, gmaxStatueImagePath } from './farm/crop-registry';
 export const FARM_GIGANTAMAX_CHANCE_PCT = 50;
 export const FARM_GIGANTAMAX_MULTIPLIER = 9;
-export const FARM_GIGANTAMAX_CROP_NAMES = ['小麦', '西瓜', '番茄', '大白菜'] as const;
+export const FARM_GIGANTAMAX_CROP_NAMES = FARM_CROP_NAMES;
 export const FARM_GIGANTAMAX_FERTILIZER_SEQUENCE = [28, 29, 30] as const;
+
+export interface FarmGigantamaxRecipeProgress {
+  /** 是否已经用普通肥料开启配方 */
+  started: boolean;
+  /** 已完成的配方步数（0~3） */
+  progress: number;
+  /** 下一步应使用的肥料商品 ID；已完成返回 null */
+  nextId: number | null;
+  /** 开始后曾插入错误肥料，本批配方已失效 */
+  broken: boolean;
+}
+
+/**
+ * 从中心格肥料事件读取极巨化三连进度。
+ * - 尚未出现普通肥料时，之前的其他肥料视为普通催熟，不污染配方；
+ * - 普通肥料开启后只接受高级肥料、金坷垃，插入其他肥料则本批配方失效；
+ * - 兼容旧版一键施肥在换阶段后重复写入的已完成步骤（例如 28,28,29），重复项不再推进进度也不判失效。
+ * 新操作会由单株/一键施肥入口在写入前拦截重复或错误肥料，不再产生这类日志。
+ */
+export function getFarmGigantamaxRecipeProgress(
+  events: Array<{ itemId?: unknown; at?: unknown; gmaxPlotIds?: unknown; gmaxCropIds?: unknown }>,
+  notBeforeMs = 0,
+  binding?: { plotIds: readonly number[]; cropIds: readonly number[] } | null,
+): FarmGigantamaxRecipeProgress {
+  const seq = FARM_GIGANTAMAX_FERTILIZER_SEQUENCE;
+  let started = false;
+  let progress = 0;
+  let broken = false;
+  for (const event of events) {
+    const boundPlotIds = Array.isArray(event?.gmaxPlotIds) ? (event.gmaxPlotIds as unknown[]).map(Number) : null;
+    const boundCropIds = Array.isArray(event?.gmaxCropIds) ? (event.gmaxCropIds as unknown[]).map(Number) : null;
+    const hasBinding = !!boundPlotIds && !!boundCropIds && boundPlotIds.length === 9 && boundCropIds.length === 9;
+    if (binding && hasBinding && boundPlotIds && boundCropIds) {
+      // 新配方事件按写入时的地块实例 ID + 作物组合精确绑定；同秒替换任一格后实例不同，旧进度立即失效。
+      const sameBatch = binding.plotIds.length === 9 && binding.cropIds.length === 9
+        && boundPlotIds.every((id, i) => id > 0 && id === Number(binding.plotIds[i]))
+        && boundCropIds.every((id, i) => id === Number(binding.cropIds[i]));
+      if (!sameBatch) continue;
+    } else if (notBeforeMs > 0 && !(Number(event?.at) >= notBeforeMs)) {
+      // 兼容历史未绑定事件（以及尚无绑定参数的旧调用）：仍按当前九格最晚种植时间过滤旧批次。
+      continue;
+    }
+    const id = Number(event?.itemId || 0);
+    if (!started) {
+      if (id === seq[0]) {
+        started = true;
+        progress = 1;
+      }
+      continue;
+    }
+    if (progress >= seq.length) continue;
+    if (id === seq[progress]) {
+      progress++;
+      continue;
+    }
+    // 旧机制允许在后续生长阶段继续普通施肥；同一已完成步骤的重复记录不破坏有效前缀。
+    if (seq.slice(0, progress).includes(id as (typeof seq)[number])) continue;
+    broken = true;
+  }
+  return {
+    started,
+    progress,
+    nextId: progress < seq.length ? seq[progress] : null,
+    broken,
+  };
+}
 export const FARM_GIGANTAMAX_BLOCKS = [
   { key: 'gigantamax_left', centerSlot: 5, slots: [0, 1, 2, 4, 5, 6, 8, 9, 10] as const },
   { key: 'gigantamax_right', centerSlot: 6, slots: [1, 2, 3, 5, 6, 7, 9, 10, 11] as const },
 ];
 
 export interface GigantamaxDef {
-  key: 'wheat' | 'watermelon' | 'tomato' | 'cabbage';
+  key: string;
   cropName: string;
   statueName: string;
 }
 
-export const FARM_GIGANTAMAX_DEFS: GigantamaxDef[] = [
-  { key: 'wheat', cropName: '小麦', statueName: '极巨化小麦雕像' },
-  { key: 'watermelon', cropName: '西瓜', statueName: '极巨化西瓜雕像' },
-  { key: 'tomato', cropName: '番茄', statueName: '极巨化番茄雕像' },
-  { key: 'cabbage', cropName: '大白菜', statueName: '极巨化大白菜雕像' },
-];
+export const FARM_GIGANTAMAX_DEFS: GigantamaxDef[] = FARM_CROP_REGISTRY.map((c) => ({
+  key: c.key,
+  cropName: c.name,
+  statueName: `极巨化${c.name}雕像`,
+}));
 
 export function getGigantamaxDefByCropName(name: unknown): GigantamaxDef | null {
   const key = String(name ?? '').trim();
@@ -33,8 +99,7 @@ export function getGigantamaxDefByKey(raw: unknown): GigantamaxDef | null {
 
 export function gigantamaxStatueImagePath(rawKey: unknown, base: 'yellow' | 'red' | 'black' = 'yellow'): string {
   const def = getGigantamaxDefByKey(rawKey);
-  const color = base === 'red' || base === 'black' ? base : 'yellow';
-  return `/FSfarm/assets/gigantamax/statues/gigantamax_statue_${color}_${def?.key || 'wheat'}.png`;
+  return gmaxStatueImagePath(base, def?.key || 'wheat');
 }
 
 /** 成就仓库：极巨化作物采收时 +1，不消耗；可配置为农场展品 */

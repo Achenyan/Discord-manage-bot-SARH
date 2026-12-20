@@ -1,3 +1,4 @@
+import { FARM_READ_SCOPE, FarmReadScope } from './farm/request-context';
 /** 用量自检：给每次请求的 D1 访问加一层计量，按天累加到 usage_daily。
  *
  * D1 没有"当前已读了多少行"的查询接口，只能自己数：
@@ -32,35 +33,34 @@ function tallyBatch(res: unknown, meter: UsageMeter): void {
   for (const one of res) tallyOne(one, meter);
 }
 
-const origin = new WeakMap<object, object>();
-function unwrap<T>(v: T): T {
-  if (v && typeof v === 'object') {
-    const o = origin.get(v as unknown as object);
-    if (o) return o as T;
-  }
-  return v;
-}
+type RequestDb = {
+  meter: UsageMeter;
+  reads: FarmReadScope;
+  statements: WeakMap<D1PreparedStatement, { original: D1PreparedStatement; readOnly: boolean }>;
+};
 
-function wrapStatement(stmt: D1PreparedStatement, meter: UsageMeter): D1PreparedStatement {
+function wrapStatement(stmt: D1PreparedStatement, ctx: RequestDb, readOnly: boolean): D1PreparedStatement {
+  const { meter, reads } = ctx;
+  const execute = <T>(run: () => Promise<T>) => readOnly ? run() : reads.write(run);
   const proxy = new Proxy(stmt, {
     get(target, prop, recv) {
       const value = Reflect.get(target, prop, recv);
       if (typeof value !== 'function') return value;
       if (prop === 'bind') {
-        return (...args: unknown[]) => wrapStatement(value.apply(target, args) as D1PreparedStatement, meter);
+        return (...args: unknown[]) => wrapStatement(value.apply(target, args) as D1PreparedStatement, ctx, readOnly);
       }
       if (prop === 'first') {
-        return async (col?: string) => {
+        return (col?: string) => execute(async () => {
           const res = await (target as unknown as { all(): Promise<{ results?: Record<string, unknown>[] }> }).all();
           tallyOne(res, meter);
           const row = (res.results ?? [])[0] ?? null;
           if (col) return row ? (row[col] ?? null) : null;
           return row;
-        };
+        });
       }
       if (prop === 'all' || prop === 'run' || prop === 'raw') {
         return (...args: unknown[]) =>
-          Promise.resolve(value.apply(target, args)).then((res) => {
+          execute(() => Promise.resolve(value.apply(target, args))).then((res) => {
             tallyOne(res, meter);
             return res;
           });
@@ -68,28 +68,32 @@ function wrapStatement(stmt: D1PreparedStatement, meter: UsageMeter): D1Prepared
       return value.bind(target);
     },
   });
-  origin.set(proxy as unknown as object, stmt as unknown as object);
+  ctx.statements.set(proxy, { original: stmt, readOnly });
   return proxy;
 }
 
 /** 返回把 D1 访问计量的 env（只影响 DB，其余绑定原样透传） */
 export function meterEnv(env: Env, meter: UsageMeter): Env {
   const db = env.DB as unknown as D1Database;
+  const ctx: RequestDb = { meter, reads: new FarmReadScope(), statements: new WeakMap() };
   const proxiedDb = new Proxy(db, {
     get(target, prop, recv) {
+      if (prop === FARM_READ_SCOPE) return ctx.reads;
       if (prop === 'prepare') {
-        return (sql: string) => wrapStatement(target.prepare(sql), meter);
+        return (sql: string) => wrapStatement(target.prepare(sql), ctx, /^\s*SELECT\b/i.test(sql));
       }
       if (prop === 'batch') {
         return async (stmts: D1PreparedStatement[]) => {
-          const res = await target.batch(stmts.map((s) => unwrap(s)));
+          const info = stmts.map(s => ctx.statements.get(s));
+          const run = () => target.batch(stmts.map((s, i) => info[i]?.original ?? s));
+          const res = info.every(s => s?.readOnly) ? await run() : await ctx.reads.write(run);
           tallyBatch(res, meter);
           return res;
         };
       }
       if (prop === 'exec') {
         return async (sql: string) => {
-          const res = await target.exec(sql);
+          const res = await ctx.reads.write(() => target.exec(sql));
           meter.queries += 1;
           return res;
         };

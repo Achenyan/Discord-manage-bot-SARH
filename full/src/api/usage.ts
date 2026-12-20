@@ -10,7 +10,7 @@ export async function handlePublicUsage(env: Env): Promise<Response> {
   let rowsRead = 0;
   let rowsWritten = 0;
   try {
-    const row = await env.DB
+    const row = await (env.METRICS_DB || env.DB)
       .prepare('SELECT rows_read, rows_written FROM usage_daily WHERE guild_id = ? AND day = ?')
       .bind(gid, day)
       .first<{ rows_read: number; rows_written: number }>();
@@ -32,7 +32,7 @@ export async function handleGetUsage(request: Request, env: Env): Promise<Respon
   const g = await requireOwner(request, env);
   if (!g.ok) return jsonError(g.status, g.error);
   const gid = env.GUILD_ID || '';
-  const days = await listUsage(env.DB, gid, 7);
+  const days = await listUsage(env.METRICS_DB || env.DB, gid, 7);
   return json({
     ok: true,
     quota: {

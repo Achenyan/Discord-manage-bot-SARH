@@ -1,7 +1,8 @@
 /** 股票观望：对做空者下注 / 结算（按 做空者 + 股票类型 隔离） */
 import type { Env } from './types';
 import { getBetConfig, getSymbolName, getSymbolPrice, getSymbolSeq, MAIN_SYMBOL, type BetConfig } from './stock';
-import { debit, refund, getBalance, ensureAccount } from './seniority';
+import { getBalance, ensureAccount } from './seniority';
+import { accountDelta, balanceStatement, commitSettlement, finalBalance, requireChange } from './settlement';
 import { roundSplitUp } from './money';
 
 export interface ShortSellerInfo {
@@ -123,15 +124,24 @@ export async function placeBet(env: Env, guildId: string, bettorId: string, targ
   await ensureAccount(env.DB, guildId, bettorId);
   const bal = await getBalance(env.DB, guildId, bettorId);
   if (bal < amount) return { ok: false, message: `资历不足：下注需 ${amount}，你当前 ${bal} 资历`, balance: bal };
-  const d = await debit(env.DB, guildId, bettorId, amount, `股票观望下注 ${stockName}·${targetId}（${amount}）`, 'STOCK_BET', null);
-  if (!d.ok) return { ok: false, message: '扣费失败，请重试' };
+
   const seq = await getSymbolSeq(env, guildId, symbol);
   const settleSeq = seq + cfg.settle_moves;
-  await env.DB
-    .prepare("INSERT INTO stock_bets (guild_id, bettor_id, target_id, symbol, amount, created_seq, settle_seq, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'OPEN')")
-    .bind(guildId, bettorId, targetId, symbol, amount, seq, settleSeq)
-    .run();
-  return { ok: true, message: 'ok', symbol, stockName, amount, balance: d.balance, settleMoves: cfg.settle_moves, multiplier: cfg.payout_multiplier };
+  const rows = await commitSettlement(env.DB,[
+    env.DB.prepare(`INSERT INTO stock_bets (guild_id,bettor_id,target_id,symbol,amount,created_seq,settle_seq,status)
+      SELECT ?,?,?,?,?,?,?,'OPEN'
+      WHERE EXISTS (SELECT 1 FROM stock_shorts WHERE guild_id=? AND user_id=? AND symbol=? AND quantity>0 AND status='OPEN')
+      AND (SELECT COALESCE(MAX(seq),0) FROM stock_points WHERE guild_id=? AND symbol=?)=?
+      AND NOT EXISTS (SELECT 1 FROM stock_bets WHERE guild_id=? AND bettor_id=? AND target_id=? AND symbol=? AND status='OPEN')
+      AND (SELECT COUNT(DISTINCT target_id) FROM stock_bets WHERE guild_id=? AND bettor_id=? AND target_id<>? AND status='OPEN')<2`)
+      .bind(guildId,bettorId,targetId,symbol,amount,seq,settleSeq,guildId,targetId,symbol,guildId,symbol,seq,
+        guildId,bettorId,targetId,symbol,guildId,bettorId,targetId),
+    requireChange(env.DB),
+    ...accountDelta(env.DB,guildId,bettorId,-amount,`股票观望下注 ${stockName}·${targetId}（${amount}）`,'STOCK_BET'),
+    balanceStatement(env.DB,guildId,bettorId),
+  ]);
+  if (!rows) return {ok:false,message:'下注条件发生变化，请刷新后重试'};
+  return { ok: true, message: 'ok', symbol, stockName, amount, balance: finalBalance(rows), settleMoves: cfg.settle_moves, multiplier: cfg.payout_multiplier };
 }
 
 async function openBetsForTarget(env: Env, guildId: string, targetId: string, symbol: string): Promise<BetRow[]> {
@@ -143,23 +153,29 @@ async function openBetsForTarget(env: Env, guildId: string, targetId: string, sy
 }
 
 /** 按盈亏结算（pnl<0 表示做空者亏 → 下注者赢，赔 倍数×注金） */
+async function settleBet(db:D1Database,guildId:string,b:BetRow,status:'WON'|'LOST'|'SPLIT',amount:number,reason:string) {
+  const recipient = status === 'LOST' ? b.target_id : b.bettor_id;
+  const type = status === 'LOST' ? 'STOCK_BET_LOSS' : status === 'WON' ? 'STOCK_BET_WIN' : 'STOCK_BET_SPLIT';
+  const rows = await commitSettlement(db,[
+    db.prepare("UPDATE stock_bets SET status=?,payout=?,settled_at=datetime('now') WHERE id=? AND guild_id=? AND status='OPEN'")
+      .bind(status,status==='LOST' ? 0 : amount,b.id,guildId),
+    requireChange(db),
+    ...(amount>0 ? accountDelta(db,guildId,recipient,amount,reason,type,String(b.id)) : []),
+  ]);
+  return !!rows;
+}
+
 async function settleBetsWithPnl(env: Env, guildId: string, bets: BetRow[], pnl: number, mult: number, stockName: string): Promise<{ won: number; lost: number }> {
   let won = 0;
   let lost = 0;
-  const targetId = bets.length ? bets[0].target_id : '';
+
   for (const b of bets) {
     if (pnl < 0) {
       const payout = b.amount * mult;
-      await refund(env.DB, guildId, b.bettor_id, payout, `股票观望下注获胜·${stockName}（×${mult}）`, 'STOCK_BET_WIN', null);
-      await env.DB.prepare("UPDATE stock_bets SET status = 'WON', payout = ?, settled_at = datetime('now') WHERE id = ?").bind(payout, b.id).run();
-      won++;
+      if (await settleBet(env.DB,guildId,b,'WON',payout,`股票观望下注获胜·${stockName}（×${mult}）`)) won++;
     } else {
       // 下注者亏损：注金转给被下注的做空者
-      if (targetId) {
-        await refund(env.DB, guildId, targetId, b.amount, `股票观望下注者亏损转入·${stockName}（来自下注者 ${b.bettor_id}）`, 'STOCK_BET_LOSS', null);
-      }
-      await env.DB.prepare("UPDATE stock_bets SET status = 'LOST', payout = 0, settled_at = datetime('now') WHERE id = ?").bind(b.id).run();
-      lost++;
+      if (await settleBet(env.DB,guildId,b,'LOST',b.amount,`股票观望下注者亏损转入·${stockName}（来自下注者 ${b.bettor_id}）`)) lost++;
     }
   }
   return { won, lost };
@@ -214,9 +230,9 @@ export async function splitBetsOnLiquidation(env: Env, guildId: string, targetId
   const stockName = await getSymbolName(env.DB, guildId, symbol);
   const n = bets.length;
   const share = roundSplitUp(marginTotal, n);
+  let split = 0;
   for (const b of bets) {
-    if (share > 0) await refund(env.DB, guildId, b.bettor_id, share, `股票观望·爆仓瓜分保证金·${stockName}`, 'STOCK_BET_SPLIT', null);
-    await env.DB.prepare("UPDATE stock_bets SET status = 'SPLIT', payout = ?, settled_at = datetime('now') WHERE id = ?").bind(share, b.id).run();
+    if (await settleBet(env.DB,guildId,b,'SPLIT',share,`股票观望·爆仓瓜分保证金·${stockName}`)) split++;
   }
-  return { split: n, perBettor: share };
+  return { split, perBettor: share };
 }

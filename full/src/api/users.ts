@@ -1,6 +1,6 @@
 /** 用户查询 API：搜索 + 综合档案（管理员） */
 import { getSession, json, jsonError } from '../auth';
-import { getUserProfile, searchUsers } from '../db';
+import { getUserProfileWithAux, modDb, searchUsersWithAux } from '../db';
 import type { Env } from '../types';
 
 /** GET /api/users/search?q=&page= */
@@ -13,7 +13,7 @@ export async function handleSearch(request: Request, env: Env): Promise<Response
   if (!q) return json({ items: [], total: 0 });
   const page = Math.max(1, parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
 
-  const result = await searchUsers(env.DB, q, page, 20);
+  const result = await searchUsersWithAux(env.DB, modDb(env), q, page, 20);
   return json(result);
 }
 
@@ -22,7 +22,7 @@ export async function handleProfile(request: Request, env: Env, userId: string):
   const s = await getSession(request, env);
   if (!s.ok) return jsonError(s.reason === 'unauthorized' ? 403 : 401, s.reason === 'unauthorized' ? '无管理权限' : '未登录');
 
-  const profile = await getUserProfile(env.DB, userId);
+  const profile = await getUserProfileWithAux(env.DB, modDb(env), userId);
   if (!profile.user && profile.punishments.length === 0) {
     // 没有处罚/建档记录，但可能只是资历/股票玩家：给一个最小档案，别直接 404（否则前端会继续显示上一个人的资料）
     const gid = env.GUILD_ID || '';

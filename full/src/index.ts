@@ -12,33 +12,33 @@ import { serveEvidence } from './evidence';
 import { processDueSeniorityGrants, processDueActivities, processDueWardrobe, processDueRedPackets, processDueForcedTitles } from './seniority';
 import { pruneInteractionClaims } from './idempotency';
 import {
-  handleGetConfig as handleSeniorityConfig,
-  handleSaveConfig as handleSeniorityConfigSave,
-  handleSavePrize,
-  handleSavePrizeWeights,
-  handleDeletePrize,
-  handleSaveItem,
-  handleDeleteItem,
-  handleRestockItem as handleSeniorityRestockItem,
-  handleReorderShop as handleSeniorityReorderShop,
-  handleListActivities as handleSeniorityActivities,
-  handleSaveActivity as handleSeniorityActivitySave,
-  handleDeleteActivity as handleSeniorityActivityDelete,
-  handleSettleActivityApi as handleSeniorityActivitySettle,
-  handleListTasks as handleSeniorityTasks,
-  handleSaveTask as handleSeniorityTaskSave,
-  handleDeleteTask as handleSeniorityTaskDelete,
-  handleListHeatPushes as handleSeniorityHeatPushes,
-  handleConfirmHeatPush as handleSeniorityHeatPushConfirm,
-  handleRejectHeatPush as handleSeniorityHeatPushReject,
-  handleSeniorityAccess as handleSeniorityAccessInfo,
-  handleListSeniorityPerms as handleSeniorityPermList,
-  handleSaveSeniorityPerms as handleSeniorityPermSave,
-  handleAccounts as handleSeniorityAccounts,
-  handleLedger as handleSeniorityLedger,
-  handlePending as handleSeniorityPending,
-  handleRetryPending as handleSeniorityRetryPending,
-  handleTestGrant as handleSeniorityTestGrant,
+handleGetConfig as handleSeniorityConfig,
+handleSaveConfig as handleSeniorityConfigSave,
+handleSavePrize,
+handleSavePrizeWeights,
+handleDeletePrize,
+handleSaveItem,
+handleDeleteItem,
+handleRestockItem as handleSeniorityRestockItem,
+handleReorderShop as handleSeniorityReorderShop,
+handleListActivities as handleSeniorityActivities,
+handleSaveActivity as handleSeniorityActivitySave,
+handleDeleteActivity as handleSeniorityActivityDelete,
+handleSettleActivityApi as handleSeniorityActivitySettle,
+handleListTasks as handleSeniorityTasks,
+handleSaveTask as handleSeniorityTaskSave,
+handleDeleteTask as handleSeniorityTaskDelete,
+handleListHeatPushes as handleSeniorityHeatPushes,
+handleConfirmHeatPush as handleSeniorityHeatPushConfirm,
+handleRejectHeatPush as handleSeniorityHeatPushReject,
+handleSeniorityAccess as handleSeniorityAccessInfo,
+handleListSeniorityPerms as handleSeniorityPermList,
+handleSaveSeniorityPerms as handleSeniorityPermSave,
+handleAccounts as handleSeniorityAccounts,
+handleLedger as handleSeniorityLedger,
+handlePending as handleSeniorityPending,
+handleRetryPending as handleSeniorityRetryPending,
+handleTestGrant as handleSeniorityTestGrant,
 } from './api/seniority';
 import { handleCreate as handlePunishmentCreate, handleDelete as handlePunishmentDelete, handleEnd, handleList as handlePunishmentList, handleRevoke } from './api/punishments';
 import { handleProfile, handleSearch } from './api/users';
@@ -53,7 +53,7 @@ import { handleGetUsage, handlePublicUsage } from './api/usage';
 import { handleChartImage } from './api/chart';
 import { handleMessageRewrite, handleRewriteTargets } from './api/rewrite';
 import { handlePropList, handlePropSave, handlePropDelete, handlePropGive } from './api/props';
-import { handleFarmCropList, handleFarmCropSave, handleFarmCropDelete, handleFarmWeatherGet, handleFarmWeatherSave, handleFarmGiantGet, handleFarmGiantSave, handleFarmVisitGet, handleFarmVisitSave, handleFarmTuningGet, handleFarmTuningSave } from './api/farm';
+import { handleFarmCropList, handleFarmCropSave, handleFarmCropDelete, handleFarmWeatherGet, handleFarmWeatherSave, handleFarmGiantGet, handleFarmGiantSave, handleFarmVisitGet, handleFarmVisitSave, handleFarmTuningGet, handleFarmTuningSave, handleFarmPropCropGet, handleFarmPropCropSave, handleFarmPropCropDelete, handleFarmTaxGet, handleFarmTaxSave, handleFarmWorkshopAdminGet, handleFarmWorkshopAdminSave, handleFarmWorkshopAdminPlayer } from './api/farm';
 import { processDueFarmWeather } from './farm';
 import { handleFarmImage } from './farm-image';
 import { handleFarmShopList, handleFarmShopSave, handleFarmShopDelete, handleFarmShopRestock, handleFarmShopReorder } from './api/farmshop';
@@ -61,6 +61,7 @@ import { handleFsFarmApi } from './fsfarm';
 import { checkStockPushStall } from './stock';
 import { ensureChartSnapshots } from './chart-snap';
 import { meterEnv, newMeter, recordUsage } from './usage';
+import { accessGateResponse } from './access-gate';
 
 // 简易按 IP 限流（进程内，近似；跨 isolate 不共享）
 const rlBuckets = new Map<string, { t: number; c: number }>();
@@ -123,7 +124,8 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
       }
     }
     if (url.pathname === '/FSfarm/') {
-      return env.ASSETS.fetch(new Request(new URL('/FSfarm/index.html', request.url).toString(), request));
+      // 保留原始目录 URL；改写为 index.html 会触发 Assets 的规范 URL 307，形成 /FSfarm/ 重定向循环。
+      return env.ASSETS.fetch(request);
     }
 
     // 游客端股票页（/gupiao/ → static/gupiao/index.html）
@@ -131,7 +133,7 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
       return Response.redirect(new URL('/gupiao/', request.url).toString(), 302);
     }
     if (url.pathname === '/gupiao/') {
-      return env.ASSETS.fetch(new Request(new URL('/gupiao/index.html', request.url).toString(), request));
+      return env.ASSETS.fetch(request);
     }
 
     // 其余路径 → 静态资源
@@ -162,13 +164,16 @@ async function runScheduled(env: Env, ctx: ExecutionContext): Promise<void> {
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    // 临时运维访问门：未配置或到期后为空操作；启用期间在计量和路由之前直接拒绝非白名单 IP。
+    const gated = accessGateResponse(request, env);
+    if (gated) return gated;
     // 用量自检：把本次请求的 D1 读写行数累计到当天（usage_daily）
     const meter = newMeter();
     const meteredEnv = meterEnv(env, meter);
     const res = await routeRequest(request, meteredEnv, ctx);
     if (meter.queries > 0) {
       const day = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
-      ctx.waitUntil(recordUsage(env.DB, env.GUILD_ID || '', day, meter));
+      ctx.waitUntil(recordUsage(env.METRICS_DB || env.DB, env.GUILD_ID || '', day, meter));
     }
     return res;
   },
@@ -180,7 +185,7 @@ export default {
     ctx.waitUntil(done.then(() => {
       if (meter.queries > 0) {
         const day = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
-        return recordUsage(env.DB, env.GUILD_ID || '', day, meter);
+      return recordUsage(env.METRICS_DB || env.DB, env.GUILD_ID || '', day, meter);
       }
       return undefined;
     }));
@@ -225,7 +230,7 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
   }
 
   // ---- 认证 ----
-  if (pathname === '/api/auth/login' && method === 'GET') return handleLogin(request, env);
+  if (pathname === '/api/auth/login' && (method === 'GET' || method === 'POST')) return handleLogin(request, env);
   if (pathname === '/api/auth/callback' && method === 'GET') return handleCallback(request, env);
   if (pathname === '/api/auth/me' && method === 'GET') return handleMe(request, env);
   if (pathname === '/api/auth/logout' && (method === 'POST' || method === 'GET')) return handleLogout(request, env);
@@ -330,10 +335,19 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
   if (pathname === '/api/farm/weather' && method === 'POST') return handleFarmWeatherSave(request, env);
   if (pathname === '/api/farm/giant' && method === 'GET') return handleFarmGiantGet(request, env);
   if (pathname === '/api/farm/giant' && method === 'POST') return handleFarmGiantSave(request, env);
+  if (pathname === '/api/farm/prop-crops' && method === 'GET') return handleFarmPropCropGet(request, env);
+  if (pathname === '/api/farm/prop-crops' && method === 'POST') return handleFarmPropCropSave(request, env);
+  const farmPropCropDelMatch = pathname.match(/^\/api\/farm\/prop-crops\/(\d+)$/);
+  if (farmPropCropDelMatch && method === 'DELETE') return handleFarmPropCropDelete(request, env, Number(farmPropCropDelMatch[1]));
   if (pathname === '/api/farm/visit' && method === 'GET') return handleFarmVisitGet(request, env);
   if (pathname === '/api/farm/visit' && method === 'POST') return handleFarmVisitSave(request, env);
   if (pathname === '/api/farm/tuning' && method === 'GET') return handleFarmTuningGet(request, env);
   if (pathname === '/api/farm/tuning' && method === 'POST') return handleFarmTuningSave(request, env);
+  if (pathname === '/api/farm/tax' && method === 'GET') return handleFarmTaxGet(request, env);
+  if (pathname === '/api/farm/tax' && method === 'POST') return handleFarmTaxSave(request, env);
+  if (pathname === '/api/farm/workshop' && method === 'GET') return handleFarmWorkshopAdminGet(request, env);
+  if (pathname === '/api/farm/workshop' && method === 'POST') return handleFarmWorkshopAdminSave(request, env);
+  if (pathname === '/api/farm/workshop/player-workers' && method === 'POST') return handleFarmWorkshopAdminPlayer(request, env);
   if (pathname === '/api/farm/shop' && method === 'GET') return handleFarmShopList(request, env);
   if (pathname === '/api/farm/shop' && method === 'POST') return handleFarmShopSave(request, env);
   if (pathname === '/api/farm/shop/reorder' && method === 'PUT') return handleFarmShopReorder(request, env);

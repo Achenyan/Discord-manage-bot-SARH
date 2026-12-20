@@ -1,5 +1,5 @@
 /** 公开接口：处罚公示栏 + 用户公开档案（无需登录） */
-import { getUserProfile, listPunishments } from '../db';
+import { getUserProfileWithAux, listPunishments, modDb } from '../db';
 import { json, jsonError } from '../auth';
 import type { Env, Punishment } from '../types';
 
@@ -45,13 +45,17 @@ export async function handlePublicBans(request: Request, env: Env): Promise<Resp
   const page = Math.max(1, parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
   const pageSize = Math.min(50, Math.max(1, parseInt(url.searchParams.get('pageSize') ?? '20', 10) || 20));
 
-  const { items, total } = await listPunishments(env.DB, {
-    type,
-    q: q || undefined,
-    page,
-    pageSize,
-    excludeAutoWarn: true, // 已自动结束的过期警告不在公示栏显示
-  });
+  const { items, total } = await listPunishments(
+    modDb(env),
+    {
+      type,
+      q: q || undefined,
+      page,
+      pageSize,
+      excludeAutoWarn: true, // 已自动结束的过期警告不在公示栏显示
+    },
+    env.DB,
+  );
   const payload = { items: items.map(publicPunishmentView), total, page, pageSize };
   const response = new Response(JSON.stringify(payload), {
     headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=20' },
@@ -64,7 +68,7 @@ export async function handlePublicBans(request: Request, env: Env): Promise<Resp
 
 /** GET /api/public/users/:id → 某用户的公开处罚历史（公示栏点击用户查看） */
 export async function handlePublicUser(_request: Request, env: Env, userId: string): Promise<Response> {
-  const profile = await getUserProfile(env.DB, userId);
+  const profile = await getUserProfileWithAux(env.DB, modDb(env), userId);
   if (!profile.user && profile.punishments.length === 0) {
     return jsonError(404, '未找到该用户的任何记录');
   }

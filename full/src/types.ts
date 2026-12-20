@@ -1,6 +1,10 @@
 /** Worker 环境绑定 */
 export interface Env {
   DB: D1Database;
+  /** 独立指标库：usage_daily 等非事务观测数据；旧部署未绑定时回退核心 DB。 */
+  METRICS_DB?: D1Database;
+  /** 独立辅助库：AI 改写日志、Webhook 缓存与模型配置；道具库存仍留核心 DB。 */
+  AUX_DB?: D1Database;
   ASSETS: Fetcher;
   DISCORD_CLIENT_ID: string;
   DISCORD_CLIENT_SECRET: string;
@@ -12,6 +16,10 @@ export interface Env {
   GUILD_ID?: string;
   /** 站点对外地址（默认 https://fs.achenyan.xyz），本地 dev 时设为 http://localhost:8787 */
   ORIGIN?: string;
+  /** 临时运维访问门：到期时间（Unix 毫秒）。未设置、非法或到期后不生效。 */
+  ACCESS_GATE_UNTIL_MS?: string;
+  /** 临时运维访问门生效期间允许的 Cloudflare 客户端 IP，逗号分隔。 */
+  ACCESS_GATE_ALLOW_IPS?: string;
   /** 拔除身份组处罚的默认「要移除的角色 ID」（处罚项未单独指定时使用） */
   UNROLE_ROLE_ID?: string;
   /** 拔除身份组处罚的默认「违例者特供角色 ID」（处罚项未单独指定时使用） */
@@ -24,6 +32,12 @@ export interface Env {
   EVIDENCE?: R2Bucket;
   /** 热度 bot 推送日榜的共享密钥（HMAC-SHA256） */
   HEAT_WEBHOOK_SECRET?: string;
+  /** 独立测试版开关：启用账密管理员登录与 FSfarm 用户名 Cookie 账户 */
+  TEST_MODE?: string;
+  /** 测试版唯一所有者登录名 */
+  ADMIN_USERNAME?: string;
+  /** 测试版所有者密码哈希：pbkdf2_sha256$iterations$saltHex$hashHex */
+  ADMIN_PASSWORD_HASH?: string;
 }
 
 /** 会话载荷（HMAC 签名的 Cookie） */

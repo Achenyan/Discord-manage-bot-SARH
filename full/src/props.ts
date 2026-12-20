@@ -1,4 +1,15 @@
 /** 道具系统：道具定义 + 用户持有数量（道具不会过期） */
+import { requireChange } from './settlement';
+import {
+COUNT_PROP_EFFECT_TABLES,
+COUNT_PROP_EFFECT_TYPES,
+ROTTEN_TOMATO_EFFECT_TYPES,
+ROTTEN_TOMATO_EFFECT_LABELS,
+type RottenTomatoEffectType,
+} from './prop-effect-types';
+
+export { ROTTEN_TOMATO_EFFECT_TYPES, ROTTEN_TOMATO_EFFECT_LABELS } from './prop-effect-types';
+export type { RottenTomatoEffectType } from './prop-effect-types';
 
 export interface PropItem {
   id: number;
@@ -94,149 +105,100 @@ export async function consumeOneProp(db: D1Database, guildId: string, userId: st
   return ((r.meta as { changes?: number }).changes ?? 0) > 0;
 }
 
-/** GPT 翻译器：一次使用让目标接下来 10 条消息被改写 */
+/** 各效果一次使用默认叠加的次数。 */
 export const GPTIFY_USES_PER_USE = 5;
-
-/** 某用户当前还剩多少次「说话像 GPT」 */
-export async function getGptifyRemaining(db: D1Database, guildId: string, userId: string): Promise<number> {
-  const row = await db.prepare('SELECT remaining FROM gptify_targets WHERE guild_id = ? AND user_id = ?').bind(guildId, userId).first<{ remaining: number }>();
-  return Number(row?.remaining ?? 0);
-}
-
-/** 给某用户叠加「说话像 GPT」的次数，返回叠加后的剩余次数 */
-export async function addGptifyUses(db: D1Database, guildId: string, userId: string, add: number): Promise<number> {
-  const n = Math.trunc(Number(add) || 0);
-  const row = await db
-    .prepare("INSERT INTO gptify_targets (guild_id, user_id, remaining, updated_at) VALUES (?, ?, MAX(0, ?), datetime('now')) ON CONFLICT(guild_id, user_id) DO UPDATE SET remaining = MAX(0, remaining + ?), updated_at = datetime('now') RETURNING remaining")
-    .bind(guildId, userId, n, n)
-    .first<{ remaining: number }>();
-  return Number(row?.remaining ?? 0);
-}
-
-/** 消耗 1 次「说话像 GPT」（成功改写一条消息后调用） */
-export async function consumeGptifyUse(db: D1Database, guildId: string, userId: string): Promise<void> {
-  await db.prepare("UPDATE gptify_targets SET remaining = MAX(0, remaining - 1), updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?").bind(guildId, userId).run().catch(() => null);
-}
-
-/** Claude翻译器：一次使用让目标接下来的 5 条命中检测的发言被替换为封号文案 */
 export const CLAUDE_USES_PER_USE = 5;
-
-export async function getClaudeRemaining(db: D1Database, guildId: string, userId: string): Promise<number> {
-  const row = await db.prepare('SELECT remaining FROM claude_targets WHERE guild_id = ? AND user_id = ?').bind(guildId, userId).first<{ remaining: number }>();
-  return Number(row?.remaining ?? 0);
-}
-
-/** 给某用户叠加 Claude翻译器 次数，返回叠加后的剩余次数 */
-export async function addClaudeUses(db: D1Database, guildId: string, userId: string, add: number): Promise<number> {
-  const n = Math.trunc(Number(add) || 0);
-  const row = await db
-    .prepare("INSERT INTO claude_targets (guild_id, user_id, remaining, updated_at) VALUES (?, ?, MAX(0, ?), datetime('now')) ON CONFLICT(guild_id, user_id) DO UPDATE SET remaining = MAX(0, remaining + ?), updated_at = datetime('now') RETURNING remaining")
-    .bind(guildId, userId, n, n)
-    .first<{ remaining: number }>();
-  return Number(row?.remaining ?? 0);
-}
-
-/** 消耗 1 次 Claude翻译器（替换成功后调用） */
-export async function consumeClaudeUse(db: D1Database, guildId: string, userId: string): Promise<void> {
-  await db.prepare("UPDATE claude_targets SET remaining = MAX(0, remaining - 1), updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?").bind(guildId, userId).run().catch(() => null);
-}
-
-/** 后施法覆盖前者：清掉目标身上的 Claude翻译器 剩余次数 */
-export async function clearClaudeUses(db: D1Database, guildId: string, userId: string): Promise<void> {
-  await db.prepare("UPDATE claude_targets SET remaining = 0, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?").bind(guildId, userId).run().catch(() => null);
-}
-
-/** 后施法覆盖前者：清掉目标身上的 GPT翻译器 剩余次数 */
-export async function clearGptifyUses(db: D1Database, guildId: string, userId: string): Promise<void> {
-  await db.prepare("UPDATE gptify_targets SET remaining = 0, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?").bind(guildId, userId).run().catch(() => null);
-}
-
-/** Deepseek翻译器（鱼八股改写）：一次使用让目标接下来的 5 条发言被改写成鱼八股腔 */
 export const DEEPSEEK_USES_PER_USE = 5;
-
-export async function getDeepseekRemaining(db: D1Database, guildId: string, userId: string): Promise<number> {
-  const row = await db.prepare('SELECT remaining FROM deepseek_targets WHERE guild_id = ? AND user_id = ?').bind(guildId, userId).first<{ remaining: number }>();
-  return Number(row?.remaining ?? 0);
-}
-
-/** 给某用户叠加 Deepseek翻译器 次数，返回叠加后的剩余次数 */
-export async function addDeepseekUses(db: D1Database, guildId: string, userId: string, add: number): Promise<number> {
-  const n = Math.trunc(Number(add) || 0);
-  const row = await db
-    .prepare("INSERT INTO deepseek_targets (guild_id, user_id, remaining, updated_at) VALUES (?, ?, MAX(0, ?), datetime('now')) ON CONFLICT(guild_id, user_id) DO UPDATE SET remaining = MAX(0, remaining + ?), updated_at = datetime('now') RETURNING remaining")
-    .bind(guildId, userId, n, n)
-    .first<{ remaining: number }>();
-  return Number(row?.remaining ?? 0);
-}
-
-/** 消耗 1 次 Deepseek翻译器（改写成功后调用） */
-export async function consumeDeepseekUse(db: D1Database, guildId: string, userId: string): Promise<void> {
-  await db.prepare("UPDATE deepseek_targets SET remaining = MAX(0, remaining - 1), updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?").bind(guildId, userId).run().catch(() => null);
-}
-
-/** 后施法覆盖前者：清掉目标身上的 Deepseek翻译器 剩余次数 */
-export async function clearDeepseekUses(db: D1Database, guildId: string, userId: string): Promise<void> {
-  await db.prepare("UPDATE deepseek_targets SET remaining = 0, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?").bind(guildId, userId).run().catch(() => null);
-}
-
-/** 豆包翻译器（豆包腔改写）：一次使用让目标接下来的 5 条发言被改写成豆包腔 */
 export const DOUBAO_USES_PER_USE = 5;
-
-export async function getDoubaoRemaining(db: D1Database, guildId: string, userId: string): Promise<number> {
-  const row = await db.prepare('SELECT remaining FROM doubao_targets WHERE guild_id = ? AND user_id = ?').bind(guildId, userId).first<{ remaining: number }>();
-  return Number(row?.remaining ?? 0);
-}
-
-/** 给某用户叠加 豆包翻译器 次数，返回叠加后的剩余次数 */
-export async function addDoubaoUses(db: D1Database, guildId: string, userId: string, add: number): Promise<number> {
-  const n = Math.trunc(Number(add) || 0);
-  const row = await db
-    .prepare("INSERT INTO doubao_targets (guild_id, user_id, remaining, updated_at) VALUES (?, ?, MAX(0, ?), datetime('now')) ON CONFLICT(guild_id, user_id) DO UPDATE SET remaining = MAX(0, remaining + ?), updated_at = datetime('now') RETURNING remaining")
-    .bind(guildId, userId, n, n)
-    .first<{ remaining: number }>();
-  return Number(row?.remaining ?? 0);
-}
-
-/** 消耗 1 次 豆包翻译器（改写成功后调用） */
-export async function consumeDoubaoUse(db: D1Database, guildId: string, userId: string): Promise<void> {
-  await db.prepare("UPDATE doubao_targets SET remaining = MAX(0, remaining - 1), updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?").bind(guildId, userId).run().catch(() => null);
-}
-
-/** 后施法覆盖前者：清掉目标身上的 豆包翻译器 剩余次数 */
-export async function clearDoubaoUses(db: D1Database, guildId: string, userId: string): Promise<void> {
-  await db.prepare("UPDATE doubao_targets SET remaining = 0, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?").bind(guildId, userId).run().catch(() => null);
-}
-
-/** 猫娘翻译器：一次使用让目标接下来的 5 条发言变成猫娘腔 */
 export const CATGIRL_USES_PER_USE = 5;
-
-export async function getCatgirlRemaining(db: D1Database, guildId: string, userId: string): Promise<number> {
-  const row = await db.prepare('SELECT remaining FROM catgirl_targets WHERE guild_id = ? AND user_id = ?').bind(guildId, userId).first<{ remaining: number }>();
-  return Number(row?.remaining ?? 0);
-}
-
-/** 给某用户叠加 猫娘翻译器 次数，返回叠加后的剩余次数 */
-export async function addCatgirlUses(db: D1Database, guildId: string, userId: string, add: number): Promise<number> {
-  const n = Math.trunc(Number(add) || 0);
-  const row = await db
-    .prepare("INSERT INTO catgirl_targets (guild_id, user_id, remaining, updated_at) VALUES (?, ?, MAX(0, ?), datetime('now')) ON CONFLICT(guild_id, user_id) DO UPDATE SET remaining = MAX(0, remaining + ?), updated_at = datetime('now') RETURNING remaining")
-    .bind(guildId, userId, n, n)
-    .first<{ remaining: number }>();
-  return Number(row?.remaining ?? 0);
-}
-
-/** 消耗 1 次 猫娘翻译器（改写成功后调用） */
-export async function consumeCatgirlUse(db: D1Database, guildId: string, userId: string): Promise<void> {
-  await db.prepare("UPDATE catgirl_targets SET remaining = MAX(0, remaining - 1), updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?").bind(guildId, userId).run().catch(() => null);
-}
-
-/** 后施法覆盖前者：清掉目标身上的 猫娘翻译器 剩余次数 */
-export async function clearCatgirlUses(db: D1Database, guildId: string, userId: string): Promise<void> {
-  await db.prepare("UPDATE catgirl_targets SET remaining = 0, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?").bind(guildId, userId).run().catch(() => null);
-}
-
-/** 幻影坦克：一次使用让目标接下来的 5 条发言被伪装成“伪装对象”的名字+头像发布 */
+export const KOUQIU_USES_PER_USE = 5;
+export const WINE_TRUNCATE_USES_PER_USE = 5;
+export const HUOXINGWEN_USES_PER_USE = 5;
 export const PHANTOM_USES_PER_USE = 5;
+
+interface CountEffectOps {
+  get(db: D1Database, guildId: string, userId: string): Promise<number>;
+  add(db: D1Database, guildId: string, userId: string, add: number): Promise<number>;
+  consume(db: D1Database, guildId: string, userId: string): Promise<void>;
+  clear(db: D1Database, guildId: string, userId: string): Promise<void>;
+}
+
+/** 普通次数效果统一工厂：表名只来自固定映射，不再为每种效果手写四份相同 SQL。错误直接抛出，不静默吞写失败。 */
+function createCountEffectOps(table: string): CountEffectOps {
+  return {
+    async get(db, guildId, userId) {
+      const row = await db.prepare(`SELECT remaining FROM ${table} WHERE guild_id = ? AND user_id = ?`).bind(guildId, userId).first<{ remaining: number }>();
+      return Math.max(0, Number(row?.remaining ?? 0));
+    },
+    async add(db, guildId, userId, add) {
+      const n = Math.trunc(Number(add) || 0);
+      const row = await db
+        .prepare(`INSERT INTO ${table} (guild_id, user_id, remaining, updated_at) VALUES (?, ?, MAX(0, ?), datetime('now')) ON CONFLICT(guild_id, user_id) DO UPDATE SET remaining = MAX(0, remaining + ?), updated_at = datetime('now') RETURNING remaining`)
+        .bind(guildId, userId, n, n)
+        .first<{ remaining: number }>();
+      return Math.max(0, Number(row?.remaining ?? 0));
+    },
+    async consume(db, guildId, userId) {
+      await db.prepare(`UPDATE ${table} SET remaining = MAX(0, remaining - 1), updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?`).bind(guildId, userId).run();
+    },
+    async clear(db, guildId, userId) {
+      await db.prepare(`UPDATE ${table} SET remaining = 0, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?`).bind(guildId, userId).run();
+    },
+  };
+}
+
+const gptOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.GPTIFY);
+const claudeOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.CLAUDE);
+const deepseekOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.DEEPSEEK);
+const doubaoOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.DOUBAO);
+const catgirlOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.CATGIRL);
+const kouqiuOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.KOUQIU);
+const wineTruncateOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.WINE_TRUNCATE);
+const huoxingwenOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.HUOXINGWEN);
+const phantomOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.PHANTOM);
+
+export const getGptifyRemaining = gptOps.get;
+export const addGptifyUses = gptOps.add;
+export const consumeGptifyUse = gptOps.consume;
+export const clearGptifyUses = gptOps.clear;
+
+export const getClaudeRemaining = claudeOps.get;
+export const addClaudeUses = claudeOps.add;
+export const consumeClaudeUse = claudeOps.consume;
+export const clearClaudeUses = claudeOps.clear;
+
+export const getDeepseekRemaining = deepseekOps.get;
+export const addDeepseekUses = deepseekOps.add;
+export const consumeDeepseekUse = deepseekOps.consume;
+export const clearDeepseekUses = deepseekOps.clear;
+
+export const getDoubaoRemaining = doubaoOps.get;
+export const addDoubaoUses = doubaoOps.add;
+export const consumeDoubaoUse = doubaoOps.consume;
+export const clearDoubaoUses = doubaoOps.clear;
+
+export const getCatgirlRemaining = catgirlOps.get;
+export const addCatgirlUses = catgirlOps.add;
+export const consumeCatgirlUse = catgirlOps.consume;
+export const clearCatgirlUses = catgirlOps.clear;
+
+export const getKouqiuRemaining = kouqiuOps.get;
+export const addKouqiuUses = kouqiuOps.add;
+export const consumeKouqiuUse = kouqiuOps.consume;
+export const clearKouqiuUses = kouqiuOps.clear;
+
+export const getWineTruncateRemaining = wineTruncateOps.get;
+export const addWineTruncateUses = wineTruncateOps.add;
+export const consumeWineTruncateUse = wineTruncateOps.consume;
+export const clearWineTruncateUses = wineTruncateOps.clear;
+
+export const getHuoxingwenRemaining = huoxingwenOps.get;
+export const addHuoxingwenUses = huoxingwenOps.add;
+export const consumeHuoxingwenUse = huoxingwenOps.consume;
+export const clearHuoxingwenUses = huoxingwenOps.clear;
+
+export const consumePhantomUse = phantomOps.consume;
+export const clearPhantomUses = phantomOps.clear;
 
 export interface PhantomTargetRow {
   guild_id: string;
@@ -252,22 +214,141 @@ export async function getPhantomTarget(db: D1Database, guildId: string, userId: 
   return db.prepare('SELECT guild_id, user_id, remaining, disguise_user_id, disguise_name, disguise_avatar, updated_at FROM phantom_targets WHERE guild_id = ? AND user_id = ?').bind(guildId, userId).first<PhantomTargetRow>();
 }
 
-/** 给某用户叠加 幻影坦克 次数（同时更新伪装对象的名字/头像），返回叠加后的剩余次数 */
+/** 幻影坦克除次数外还要保存伪装对象资料，因此保留单独的叠加函数。 */
 export async function addPhantomUses(db: D1Database, guildId: string, userId: string, add: number, disguiseId: string, disguiseName: string, disguiseAvatar: string): Promise<number> {
   const n = Math.trunc(Number(add) || 0);
   const row = await db
     .prepare("INSERT INTO phantom_targets (guild_id, user_id, remaining, disguise_user_id, disguise_name, disguise_avatar, updated_at) VALUES (?, ?, MAX(0, ?), ?, ?, ?, datetime('now')) ON CONFLICT(guild_id, user_id) DO UPDATE SET remaining = MAX(0, remaining + ?), disguise_user_id = excluded.disguise_user_id, disguise_name = excluded.disguise_name, disguise_avatar = excluded.disguise_avatar, updated_at = datetime('now') RETURNING remaining")
     .bind(guildId, userId, n, disguiseId, disguiseName, disguiseAvatar, n)
     .first<{ remaining: number }>();
-  return Number(row?.remaining ?? 0);
+  return Math.max(0, Number(row?.remaining ?? 0));
 }
 
-/** 消耗 1 次 幻影坦克（伪装消息发送成功并删除原消息后调用） */
-export async function consumePhantomUse(db: D1Database, guildId: string, userId: string): Promise<void> {
-  await db.prepare("UPDATE phantom_targets SET remaining = MAX(0, remaining - 1), updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?").bind(guildId, userId).run().catch(() => null);
+/** 清空目标身上所有次数型道具效果（烂番茄生效前在同一个 batch 里清空，确保随机到的效果唯一生效）。 */
+export async function clearAllCountPropEffects(db: D1Database, guildId: string, userId: string): Promise<void> {
+  await db.batch(
+    Object.values(COUNT_PROP_EFFECT_TABLES).map((table) =>
+      db.prepare(`UPDATE ${table} SET remaining = 0, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?`).bind(guildId, userId),
+    ),
+  );
 }
 
-/** 后施法覆盖前者：清掉目标身上的 幻影坦克 剩余次数 */
-export async function clearPhantomUses(db: D1Database, guildId: string, userId: string): Promise<void> {
-  await db.prepare("UPDATE phantom_targets SET remaining = 0, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ?").bind(guildId, userId).run().catch(() => null);
+/**
+ * 清除目标身上由“烂番茄”赋予的效果，并删除溯源记录。
+ * 使用单次 D1 batch 原子完成：只清溯源指向的那一种次数效果，不误清其他效果；数据库错误不再被吞掉。
+ */
+export async function clearRottenTomatoEffect(db: D1Database, guildId: string, userId: string): Promise<void> {
+  const statements = COUNT_PROP_EFFECT_TYPES.map((effectType) => {
+    const table = COUNT_PROP_EFFECT_TABLES[effectType];
+    return db
+      .prepare(`UPDATE ${table} SET remaining = 0, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND EXISTS (SELECT 1 FROM rotten_tomato_targets WHERE guild_id = ? AND user_id = ? AND effect_type = ?)`)
+      .bind(guildId, userId, guildId, userId, effectType);
+  });
+  statements.push(db.prepare('DELETE FROM rotten_tomato_targets WHERE guild_id = ? AND user_id = ?').bind(guildId, userId));
+  await db.batch(statements);
+}
+
+interface PropSource { owner:string; propId:number }
+function consumeSource(db:D1Database, guildId:string, source:PropSource) {
+  return [
+    db.prepare(`UPDATE prop_inventory SET quantity=quantity-1,updated_at=datetime('now')
+      WHERE guild_id=? AND user_id=? AND prop_id=? AND quantity>=1`).bind(guildId,source.owner,source.propId),
+    requireChange(db),
+  ];
+}
+
+export async function grantExclusiveCountEffect(db:D1Database,guildId:string,userId:string,
+  type:typeof COUNT_PROP_EFFECT_TYPES[number], uses:number, source:PropSource, disguise?:[string,string,string]) {
+  const table = COUNT_PROP_EFFECT_TABLES[type];
+  const fields = disguise ? ',disguise_user_id,disguise_name,disguise_avatar' : '';
+  const values = disguise ? ',?,?,?' : '';
+  const update = disguise ? ',disguise_user_id=excluded.disguise_user_id,disguise_name=excluded.disguise_name,disguise_avatar=excluded.disguise_avatar' : '';
+  const statements = consumeSource(db,guildId,source);
+  for (const other of COUNT_PROP_EFFECT_TYPES) {
+    if (other!==type) statements.push(db.prepare(`UPDATE ${COUNT_PROP_EFFECT_TABLES[other]} SET remaining=0,updated_at=datetime('now')
+      WHERE guild_id=? AND user_id=? AND remaining>0`).bind(guildId,userId));
+  }
+  statements.push(
+    db.prepare(`INSERT INTO ${table} (guild_id,user_id,remaining,updated_at${fields}) VALUES (?,?,?,datetime('now')${values})
+      ON CONFLICT(guild_id,user_id) DO UPDATE SET remaining=excluded.remaining+CASE WHEN EXISTS
+        (SELECT 1 FROM rotten_tomato_targets WHERE guild_id=? AND user_id=? AND effect_type=?) THEN 0 ELSE remaining END,
+        updated_at=datetime('now')${update}`).bind(guildId,userId,uses,...(disguise ?? []),guildId,userId,type),
+    db.prepare('DELETE FROM rotten_tomato_targets WHERE guild_id=? AND user_id=?').bind(guildId,userId),
+    db.prepare(`SELECT remaining FROM ${table} WHERE guild_id=? AND user_id=?`).bind(guildId,userId),
+  );
+  const rows = await db.batch(statements);
+  return Number((rows.at(-1)?.results[0] as {remaining:number}).remaining);
+}
+
+/**
+ * 随机次数道具（烂番茄 1 次 / 不可描述的食物 2 次）：
+ * 在同一个 D1 batch 中清空目标原有次数效果、赋予随机效果 N 次并更新溯源。
+ * 单次原子写入保证目标不会同时出现两个效果；并发使用时后完成的 batch 完整覆盖前一次。
+ */
+export async function grantRandomCountPropEffect(
+  db: D1Database,
+  guildId: string,
+  userId: string,
+  uses: number = 1,
+  rng: () => number = Math.random,
+  source?: PropSource,
+): Promise<{ effectType: RottenTomatoEffectType; label: string; remaining: number }> {
+  const raw = Number(rng());
+  const roll = Number.isFinite(raw) ? Math.min(0.999999, Math.max(0, raw)) : 0;
+  const effectType = ROTTEN_TOMATO_EFFECT_TYPES[Math.floor(roll * ROTTEN_TOMATO_EFFECT_TYPES.length)];
+
+  const remaining = Math.max(1, Math.trunc(Number(uses) || 1));
+  const statements = COUNT_PROP_EFFECT_TYPES.map((type) =>
+    db
+      .prepare(`INSERT INTO ${COUNT_PROP_EFFECT_TABLES[type]} (guild_id, user_id, remaining, updated_at) VALUES (?, ?, ?, datetime('now')) ON CONFLICT(guild_id, user_id) DO UPDATE SET remaining = excluded.remaining, updated_at = datetime('now')`)
+      .bind(guildId, userId, type === effectType ? remaining : 0),
+  );
+  statements.push(
+    db
+      .prepare("INSERT INTO rotten_tomato_targets (guild_id, user_id, effect_type, updated_at) VALUES (?, ?, ?, datetime('now')) ON CONFLICT(guild_id, user_id) DO UPDATE SET effect_type = excluded.effect_type, updated_at = datetime('now')")
+      .bind(guildId, userId, effectType),
+  );
+  await db.batch([...(source ? consumeSource(db,guildId,source) : []), ...statements]);
+  return { effectType, label: ROTTEN_TOMATO_EFFECT_LABELS[effectType], remaining };
+}
+
+export async function grantRottenTomatoRandomEffect(
+  db: D1Database,
+  guildId: string,
+  userId: string,
+  rng: () => number = Math.random,
+): Promise<{ effectType: RottenTomatoEffectType; label: string; remaining: number }> {
+  return grantRandomCountPropEffect(db, guildId, userId, 1, rng);
+}
+
+/** 冰西瓜：读取该目标独立的冰西瓜禁言到期时间（毫秒时间戳，0=无记录/已结束）。读取失败直接抛出。 */
+export async function getIceWatermelonExpiry(db: D1Database, guildId: string, userId: string): Promise<number> {
+  const row = await db
+    .prepare('SELECT expires_at FROM ice_watermelon_targets WHERE guild_id = ? AND user_id = ?')
+    .bind(guildId, userId)
+    .first<{ expires_at?: number }>();
+  return Math.max(0, Math.trunc(Number(row?.expires_at) || 0));
+}
+
+export async function setIceWatermelonExpiry(db: D1Database, guildId: string, userId: string, expiresAt: number): Promise<void> {
+  await db
+    .prepare("INSERT INTO ice_watermelon_targets (guild_id, user_id, expires_at, updated_at) VALUES (?, ?, ?, datetime('now')) ON CONFLICT(guild_id, user_id) DO UPDATE SET expires_at = excluded.expires_at, updated_at = datetime('now')")
+    .bind(guildId, userId, Math.max(0, Math.trunc(Number(expiresAt) || 0)))
+    .run();
+}
+
+/**
+ * 原子累计一次冰西瓜禁言：expires_at = MIN(now+60s, MAX(now, old)+5s)。
+ * 单条 upsert 由 SQLite 串行执行，并发使用不会丢失叠加；返回累计后的到期时间。
+ */
+export async function addIceWatermelonUse(db: D1Database, guildId: string, userId: string, nowMs: number = Date.now()): Promise<number> {
+  const now = Math.trunc(Number(nowMs) || 0);
+  const row = await db
+    .prepare(
+      "INSERT INTO ice_watermelon_targets (guild_id, user_id, expires_at, updated_at) VALUES (?, ?, ?, datetime('now')) " +
+        "ON CONFLICT(guild_id, user_id) DO UPDATE SET expires_at = MIN(?, MAX(?, ice_watermelon_targets.expires_at) + 5000), updated_at = datetime('now') RETURNING expires_at",
+    )
+    .bind(guildId, userId, now + 5000, now + 60000, now)
+    .first<{ expires_at?: number }>();
+  return Math.max(0, Math.trunc(Number(row?.expires_at) || 0));
 }

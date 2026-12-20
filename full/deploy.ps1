@@ -1,4 +1,4 @@
-# 一键部署脚本（应用远程 D1 迁移 v3→v17 + 发布 Worker）
+# 一键部署脚本（应用远程 D1 迁移 v3→v136 + 发布 Worker）
 # 前提：已通过 `wrangler login` 或设置 $env:CLOUDFLARE_API_TOKEN 完成认证
 $ErrorActionPreference = 'Continue'
 Push-Location $PSScriptRoot
@@ -104,6 +104,41 @@ $migrations = @(
   'migration-v99-farm-reland-count.sql'
   'migration-v100-farm-gigantamax.sql'
   'migration-v101-farm-tuning-snapshots.sql'
+  'migration-v102-farm-appliances-and-supplies.sql'
+  'migration-v103-farm-diamond-hoe.sql'
+  'migration-v104-farm-potato-mine.sql'
+  'migration-v105-farm-herbicide.sql'
+  'migration-v106-farm-stanley-fertilizer.sql'
+  'migration-v107-farm-consistency.sql'
+  'migration-v108-farm-visit-revenge-quota.sql'
+  'migration-v109-farm-user-preferences.sql'
+  'migration-v110-farm-batch-select-prefs.sql'
+  'migration-v111-farm-prop-mutations.sql'
+  'migration-v112-prop-new-effects.sql'
+  'migration-v113-farm-tax.sql'
+  'migration-v114-farm-recycle-exhibits.sql'
+  'migration-v115-farm-revenge-credits.sql'
+  'migration-v116-farm-atomic-settlement.sql'
+  'migration-v117-red-packet-fee.sql'
+  'migration-v118-red-packet-atomic.sql'
+  'migration-v119-steal-ticket.sql'
+  'migration-v120-farm-tech-tree.sql'
+  'migration-v121-farm-tech-tree-unlocks.sql'
+  'migration-v122-farm-workshop.sql'
+  'migration-v123-farm-workshop-ui-copy.sql'
+  'migration-v124-kouqiu.sql'
+  'migration-v125-undescribable-food.sql'
+  'migration-v126-settlement-guard.sql'
+  'migration-v127-wine-truncate.sql'
+  'migration-v128-prop-emoji.sql'
+  'migration-v129-wine-effect-text.sql'
+  'migration-v130-huoxingwen-prop.sql'
+  'migration-v131-lafite-title.sql'
+  'migration-v132-super-steal.sql'
+  'migration-v133-thief-tech.sql'
+  'migration-v134-long-term-crop.sql'
+  'migration-v135-cooldown-snapshot.sql'
+  'migration-v136-production-goods-recycle.sql'
 )
 foreach ($m in $migrations) {
   Write-Host "== 应用迁移 $m =="

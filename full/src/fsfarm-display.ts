@@ -1,4 +1,6 @@
 /** FS农场网页版 · 后端唯一显示清单（公共只读，不含任何会话/玩家/余额/secret） */
+import { FARM_CROP_REGISTRY, gmaxCropImagePath, gmaxStatueImagePath } from './farm/crop-registry';
+import { farmOfflineRewardRuleText } from './farm-offline-text';
 export const FSFARM_DISPLAY = {
   meta: {
     title: 'FS生产大队网页版',
@@ -22,6 +24,8 @@ export const FSFARM_DISPLAY = {
     farm: '我的农场',
     shop: '供销社',
     visit: '拜访土地',
+    techTree: '科技树',
+    workshop: '农场作坊',
     reland: '更换土地',
     settings: '农场设置',
   },
@@ -70,10 +74,7 @@ export const FSFARM_DISPLAY = {
     },
     gigantamax: {
       crops: {
-        wheat: '/FSfarm/assets/gigantamax/gigantamax_wheat.png',
-        watermelon: '/FSfarm/assets/gigantamax/gigantamax_watermelon.png',
-        tomato: '/FSfarm/assets/gigantamax/gigantamax_tomato.png',
-        cabbage: '/FSfarm/assets/gigantamax/gigantamax_cabbage.png',
+        ...Object.fromEntries(FARM_CROP_REGISTRY.map((c) => [c.key, gmaxCropImagePath(c.key)])),
       },
       pits: {
         yellow_land: '/FSfarm/assets/gigantamax/gigantamax_super_pit_yellow_land.png',
@@ -86,10 +87,7 @@ export const FSFARM_DISPLAY = {
         black_land: '/FSfarm/assets/gigantamax/gigantamax_super_base_black_land.png',
       },
       statues: {
-        wheat: '/FSfarm/assets/gigantamax/statues/gigantamax_statue_yellow_wheat.png',
-        watermelon: '/FSfarm/assets/gigantamax/statues/gigantamax_statue_yellow_watermelon.png',
-        tomato: '/FSfarm/assets/gigantamax/statues/gigantamax_statue_yellow_tomato.png',
-        cabbage: '/FSfarm/assets/gigantamax/statues/gigantamax_statue_yellow_cabbage.png',
+        ...Object.fromEntries(FARM_CROP_REGISTRY.map((c) => [c.key, gmaxStatueImagePath('yellow', c.key)])),
       },
     },
   },
@@ -392,25 +390,27 @@ export const FSFARM_DISPLAY = {
     careWaterLabel: '一键浇水',
     careWeedTitle: '用金手套一键给所有可除草的自有作物除草；持有即可，不消耗',
     careWeedLabel: '一键除草',
-    careClearTitle: '用金铲子一键清理所有被偷光、被暴雨摧毁或因干涸枯死的地块；持有即可，不消耗',
+    careClearTitle: '用金铲子一键清理被偷光、被暴雨摧毁或因干涸枯死的地块；个人设置开启「框选清理」时先选格，关闭后直接清理全部受损地块；持有即可，不消耗',
       careClearLabel: '一键清理',
       careClearAria: '一键清理受损土地',
       careDiamondLabel: '一键沤肥',
-      careDiamondTitle: '用钻石锄头一键将符合条件的作物翻地沤肥，倍率与金锄头一致；离线禁用；持有即可，不消耗',
+      careDiamondTitle: '用钻石锄头一键将符合条件的作物翻地沤肥，倍率与金锄头一致；个人设置开启「框选沤肥」时先选格，关闭后直接对所有可沤肥作物结算；仅普通巨大化四株可一键沤肥，金巨大化与极巨化不可沤肥；离线禁用；持有即可，不消耗',
       careDiamondNoEligible: '当前没有可一键沤肥的作物',
       careDiamondConfirmTitle: '确认一键沤肥',
       careDiamondConfirmText: '将影响 {count} 块地：清空这些地块的当前作物，并生成与金锄头一致的沤肥增益（下一棵作物产量×3，+200%）。确认继续吗？',
       careDiamondConfirmButton: '确认沤肥',
       careMowerLabel: '一键收割',
-    careMowerTitle: '用小推车一键收割所有已到结果期的自有作物；持有即可，不消耗',
+    careMowerTitle: '用小推车一键收割已到结果期的自有作物；个人设置开启「框选收割」时先选格，关闭后直接收割所有已到结果期的自有作物；持有即可，不消耗',
     careBasinLabel: '一键施肥',
-    careBasinTitle: '用屎盆子给所有可施肥的自有作物施肥；每块地消耗1份所选肥料',
+    careBasinTitle: '用屎盆子给可施肥的自有作物施肥；个人设置开启「框选施肥」时选肥料后先选格，关闭后选完肥料直接对所有可施肥作物施肥；每块地消耗1份所选肥料',
     careSeedBagLabel: '一键播种',
-    careSeedBagTitle: '用种子袋在所有空地上播种；每块空地消耗1粒所选种子',
+    careSeedBagTitle: '用种子袋在所有空地上播种；框选播种开启时选择种子后进入选格，关闭后选择种子将直接对所有可播种空地一键播种；每块空地消耗1粒所选种子',
     careFertilizerChoiceTitle: '选择本次使用的肥料',
-    careFertilizerChoiceHint: '选择一种肥料后，给所有可施肥的自有作物施肥。',
+    careFertilizerChoiceHint: '选择一种肥料后，进入选格阶段选择要施肥的地块。',
+    careFertilizerChoiceHintDirect: '选择一种肥料后，将直接对所有可施肥作物施肥，不再进入选格阶段。',
     careSeedChoiceTitle: '选择本次播种的种子',
-    careSeedChoiceHint: '选择一种种子后，在所有空地上播种。',
+    careSeedChoiceHint: '选择一种种子后，进入选格阶段选择要播种的空地。',
+    careSeedChoiceHintDirect: '选择一种种子后，将直接对所有可播种空地一键播种，不再进入选格阶段。',
     careNoFertilizer: '没有可用肥料',
     careNoSeed: '没有可用种子',
     careOption: '{name} ×{qty}',
@@ -425,10 +425,10 @@ export const FSFARM_DISPLAY = {
       buttonActive: '离线中',
       buttonAriaIdle: '开启离线模式',
       buttonAriaActive: '关闭离线模式',
-      buttonTitleIdle: '开启离线模式：作物暂停生长，天气对田地失效；期间只能查看，不能进行田地操作。',
-      buttonTitleActive: '关闭离线模式并结算离线收益',
+      buttonTitleIdle: `开启离线模式：作物暂停生长，天气对田地失效；期间只能查看，不能进行田地操作。\n离线收益：\n${farmOfflineRewardRuleText()}`,
+    buttonTitleActive: `已离线：{duration}\n关闭离线模式并结算离线收益。\n离线收益：\n${farmOfflineRewardRuleText()}`,
       noticeTitle: '离线模式已开启',
-      notice: '离线期间作物暂停生长，天气对田地失效；本人和访客只能查看，不能进行田地操作。离线收益每满2小时按所有在土作物配置的基础产量逐格累计，每格巨大化也计；不足2小时无收益，关闭时一次性入仓。',
+      notice: '离线期间作物暂停生长，天气对田地失效；本人和访客只能查看，不能进行田地操作。离线收益每满1小时按有效在土作物的种子基础产量累计75%，巨大化、极巨化不计入；不足1小时无收益，关闭时一次性入仓。',
       readOnly: '离线模式中：田地只读，作物暂停生长，天气对田地失效；只能查看地块详情，不能播种、浇水、除草、施肥、采收、清理、沤肥或使用一键照料。',
       closeTitle: '离线模式关闭',
       visitorBadge: '东道主已开启离线模式：只能查看，无法互动或偷菜',
@@ -458,6 +458,8 @@ export const FSFARM_DISPLAY = {
       weedAuto: '（红土地自动满额）',
       fertilizer: '肥料 +{pct}%',
       weather: '产量倍率 ×{mult}',
+      mutated: '道具化变异 · 预计 {prop} ×{qty}',
+      longTerm: '长期作物 · 剩余可收 {remaining} 次（含本次）· 当前产量 {mult}%',
     },
     detail: {
       prompt: '点击左侧地图上的任意地块，查看作物状态与可用操作。',
@@ -485,10 +487,10 @@ export const FSFARM_DISPLAY = {
       gigantamaxDesc: '极巨化作物把连续九格合并为同一株，进入结果期；只有东道主可以采收。',
       giantYieldPrefix: '预计一份收成：',
       gigantamaxYieldPrefix: '预计最终总产量（中心最终预估×9）：',
-      giantHint: '在任意一格采收一次会清空四格，只发放一份收成；被合并格的沤肥加成也会一并消耗。',
-      goldGiantHint: '在任意一格采收一次会清空四格，只发放一份金巨大化收成；金巨大化受到保护，不能偷金巨大化，只能由东道主采收。',
+      giantHint: '在任意一格采收一次会清空四格，只发放一份收成；被合并格的沤肥加成也会一并消耗。普通巨大化可在详情面板点击「翻地沤肥」（或使用一键沤肥选中整组）：整组四株清除且不收获，四格均获得双倍沤肥增益（普通/金基础×2）。',
+      goldGiantHint: '在任意一格采收一次会清空四格，只发放一份金巨大化收成；金巨大化受到保护，不能偷金巨大化，只能由东道主采收；金巨大化不能翻地沤肥（详情单株与一键沤肥均不可）。',
       goldGiantDropHint: '采收金巨大化可获得作物 ×4 与对应金巨大化雕像×1；雕像不消耗，可在我的展品中切换或撤下。',
-      gigantamaxHint: '九格任一格采收一次会清空九格，只发放一份最终总产量；极巨化受到保护，金独轮车也不能偷，只能由东道主采收。',
+      gigantamaxHint: '九格任一格采收一次会清空九格，只发放一份最终总产量；极巨化受到保护，金独轮车也不能偷，只能由东道主采收；极巨化不能翻地沤肥（详情单株与一键沤肥均不可）。',
       gigantamaxStatueHint: '采收极巨化作物额外获得对应极巨化雕像×1，放入独立的极巨化雕像收藏，不消耗，可在展品配置中展示；展示基座随当前土地颜色变化。',
       harvestGiant: '采收巨大化{crop}',
       harvestGoldGiant: '采收金巨大化{crop}',
@@ -506,7 +508,7 @@ export const FSFARM_DISPLAY = {
       actionWater: '浇水',
       actionWeed: '除草',
       actionCompost: '翻地沤肥',
-      actionCompostGolden: '翻地沤肥（金锄头：下一棵产量×3）',
+      actionCompostGolden: '金档翻地沤肥（金锄头/钻石锄头：下一棵产量×3）',
       actionUproot: '铲除植物',
       potatoMineLine: '是否埋雷：{value}',
       potatoMineYes: '是',
@@ -518,18 +520,26 @@ export const FSFARM_DISPLAY = {
       noteSuffix: '；{note}',
       estimatedPrefix: '当前预估收成：',
       compostPreview: '翻地沤肥预览：下一棵作物产量×{mult}（+{pct}%）{golden}',
-      compostGolden: ' · 金锄头已生效',
+      compostGolden: ' · 金档已生效（金锄头/钻石锄头）',
       yieldNote: '减产/增产会反映在预估收成里；天气与干涸造成的倍率在采收时结算。',
       actionsTitle: '作物操作',
       noActions: '当前阶段没有可执行的操作',
       noFertilizer: '背包里没有肥料，可在供销社购买',
+      mutatedLine: '已发生道具化变异：{crop}将变为道具「{prop}」×{qty}（数量已按变异瞬间最终产量锁定）。',
+      mutatedGiantLine: '已发生道具化变异：整组巨大化将变为道具「{prop}」×{qty}（数量已按变异瞬间整组采收产量锁定）。',
+      mutationHerbicideTitle: '道具化变异 · 使用除草剂',
+      mutationHerbicideButton: '使用除草剂（100%变异）',
+      mutationHerbicideHint: '消耗 1 个除草剂，立即使{destination}发生100%变异，预计获得道具「{prop}」×{qty}。当前持有除草剂 ×{owned}。',
+      mutationHerbicideNoStock: '除草剂不足：需要 1 个（当前持有 ×{owned}），可在供销社购买。',
+      mutationHerbicideConfirmTitle: '使用除草剂变异',
+      mutationHerbicideConfirmText: '将消耗 1 个除草剂，使{destination}100%变异，预计收获道具「{prop}」×{qty}。确认使用吗？',
     },
     exhibit: {
       title: '我的展品',
       tvTitle: '电视机展品',
       collectionTitle: '金巨大化雕像收藏',
       empty: '还没有金巨大化雕像。满足金巨大化配方并成功采收后，可获得对应金巨大化雕像×1。',
-      recipeHint: '金巨大化配方：四格都用金锄头翻地沤肥（满额产量×3）、四格同种可金化作物且都处于结果期，触发格本次生长还使用过金坷垃；保底普通巨大化后独立判定10%金化，失败保留普通巨大化。金坷垃只要求触发格。',
+      recipeHint: '金巨大化配方：四格都用金/钻石锄头翻地沤肥（满额产量×3）、四格同种可金化作物且都处于结果期，触发格本次生长还使用过金坷垃；保底普通巨大化后独立判定10%金化，失败保留普通巨大化。金坷垃只要求触发格。',
       owned: '拥有 ×{quantity}',
       show: '展示',
       shown: '已展示',
@@ -543,7 +553,7 @@ export const FSFARM_DISPLAY = {
       empty: '还没有极巨化雕像。满足极巨化配方并成功采收后，可获得对应极巨化雕像×1。',
       statueOwned: '拥有 ×{quantity}',
       recipeTitle: '极巨化三连施肥',
-      recipeHint: '极巨化配方：九格同种作物、九格全部结果期、九格都用金锄头翻地沤肥；请按普通肥料→高级肥料→金坷垃完成三连，当前只提供下一环肥料。',
+      recipeHint: '极巨化配方：九格同种作物、九格全部结果期、九格都用金/钻石锄头翻地沤肥；请按普通肥料→高级肥料→金坷垃完成三连，当前只提供下一环肥料。',
       nextPrefix: '当前需要下一环：',
       held: '持有 ×{qty}',
       useButton: '使用{name}',
@@ -590,7 +600,7 @@ export const FSFARM_DISPLAY = {
       buyTitle: '购买 {name}',
       recycleTitle: '回收兑换 {name}',
       buyHint: '请输入购买数量（正整数）或 all',
-      recycleHint: '请输入要完成的订单数（正整数）或 all；不足一单的果实会保留',
+      recycleHint: '请输入要完成的订单数（正整数）或 all；不足一单的作物、属性或展品会保留',
       placeholder: '正整数或 all',
       confirm: '确定购买',
       recycleConfirm: '确定回收',
@@ -599,24 +609,36 @@ export const FSFARM_DISPLAY = {
   },
   visit: {
     title: '拜访土地',
-    subtitle: '每次拜访最多 4 次互动。可帮忙浇水、除草、施肥（红土地自动满额除草，无需手动除草）；有独轮手推车或金独轮车还能偷取结果期作物，金独轮车可偷取普通巨大化作物，不能偷金巨大化。',
+    subtitle: '每次普通拜访有 6 次照料额度（浇水、除草、施肥）；使用 1 张偷菜券发起时另有 3 次偷菜额度（普通偷取耗 1 次，偷取普通巨大化耗 3 次），未使用偷菜券则只有照料、没有偷菜次数。持有 10 张偷菜券时可勾选「超级偷窃」：消耗 10 张偷菜券，本次获得 0 次照料 + 16 次偷菜额度（偷取普通巨大化仍消耗 3 次偷菜额度）。偷菜券每累计 6 个收获计数换 1 张（余数保留、上限 10 张、永久有效）：普通一次性作物按清空格数计，普通格每个1计数、普通/金巨大化共4计数、极巨化共9计数；长期作物主人每次单收或一键收割只计0.5计数（含第6次最后清地，被偷不计）；帮其他人照料一次菜（浇水、除草、施肥成功）计0.5计数，累计12次等于1张偷菜券。有独轮手推车或金独轮车可偷取结果期作物，金独轮车可偷普通巨大化，不能偷金巨大化或极巨化；复仇拜访为 0 次照料 + 3 次偷菜且无冷却。',
     targetLabel: '拜访对象',
     start: '发起拜访',
     leave: '离开土地',
-    hint: '拜访冷却按访客全局计算，只有成功完成至少一次互动（浇水、除草、施肥或偷菜）后才开始计时；只查看或失败操作不计入冷却，可直接重新发起；当前后台配置为 {cooldownMinutes} 分钟，可在农场设置中调整；冷却期间旧拜访仍可继续互动。',
+    hint: '拜访冷却按访客全局计算，只有成功完成至少一次普通拜访互动（浇水、除草、施肥或偷菜）后才开始计时；只查看、失败操作与复仇拜访不计入冷却，复仇拜访也无视冷却；当前拜访冷却为 {cooldownMinutes} 分钟（基础值）。普通无券拜访首次成功产生基础冷却；普通用1张偷菜券/超级偷窃拜访首次成功产生按小偷科技缩减后的全局冷却。该次冷却产生后，下一次新发起任何非复仇拜访都等待这次已产生的冷却，不按新尝试的类型重算；冷却期间旧拜访仍可继续互动。',
     legend: '点击地块查看可帮忙的互动',
     noTargets: '没有可拜访的已认领成员',
-    targetOption: '{name}（{land}）',
+    targetOption: '{name}',
     landClaimed: '已认领',
     noTarget: '没有可拜访的对象',
     summaryHost: '东道主：',
     summaryRemaining: '剩余互动：',
+    summaryHelp: '照料额度：',
+    summarySteal: '偷菜额度：',
+    ticketStatus: '偷菜券：{tickets}/{max} 张（再累计 {left} 个收获计数得下一张）',
+    ticketUse: '用1张偷菜券拜访（6次照料 + 3次偷菜）',
+    ticketNone: '没有偷菜券：只能发起没有偷菜次数的普通拜访',
+    superStealUse: '超级偷窃（消耗10张偷菜券：0次照料 + 16次偷菜）',
+    superStealNone: '超级偷窃（需要持有10张偷菜券，当前 {tickets}/{max} 张）',
+    superStealBadge: '超级偷窃',
+    noStealTicket: '本次未使用偷菜券，无偷菜次数。',
     summaryTool: '偷菜工具：',
-    summaryNote: '每次成功互动消耗 1 次额度，失败不扣次数',
-    toolGold: '金独轮车已持有（可偷普通结果期作物与普通巨大化，不能偷金巨大化，不消耗）',
+    summaryNote: '照料与偷菜额度独立计算，失败不扣额度；只有使用偷菜券的拜访有偷菜次数；普通偷取耗 1 次偷菜额度，巨大化偷取耗 3 次',
+    toolGold: '金独轮车已持有（可偷普通结果期作物与普通巨大化，不能偷金巨大化或极巨化，不消耗）',
     toolNormal: '独轮手推车已持有（可偷普通，不消耗）',
     toolNone: '未持有',
     remaining: '{remaining}/{max}',
+    helpRemaining: '{remaining}/{max}',
+    stealRemaining: '{remaining}/{max}',
+    revengeBadge: '复仇拜访 · 无冷却 · 仅可偷菜',
     landTitle: '{name} 的土地',
     pickHint: '点击左侧地块选择要帮忙或偷菜的作物。',
     helpTitle: '可做的事',
@@ -625,7 +647,7 @@ export const FSFARM_DISPLAY = {
     helpWeedAuto: '；红土地已自动获得满额除草加成，无需手动除草',
     helpFertilizer: '· 用我的肥料：消耗访客自己的 1 个肥料，给东道主作物使用；每阶段一次。',
     helpSteal: '· 用手推车或金独轮车偷菜：普通结果期作物需持有任意一种独轮车；偷取所得为偷前预计最终产量与偷后东道主保留预计产量之差（至少1，整株偷光则获得偷前预计产量），直接放入你的农场仓库；东道主作物回退花期并减产50%。',
-    helpStealGiant: '· 金独轮车还可以偷普通巨大化作物：额外获得四颗作物的基础产量总和（4×基础产量，不含土地/除草/肥料/天气增幅）并放入你的农场仓库；巨大化消失并变为四株花期的对应小作物，四格清空为基础状态，不额外减产。金巨大化受到保护，不能偷金巨大化，只能由东道主采收。',
+    helpStealGiant: '· 金独轮车还可以偷普通巨大化作物：额外获得四颗作物的基础产量总和（4×基础产量，不含土地/除草/肥料/天气增幅）并放入你的农场仓库；巨大化消失并变为四株花期的对应小作物，四格清空为基础状态，不额外减产。金巨大化与极巨化受到保护，任何访客都不能偷取，只能由东道主采收。',
     emptyPlot: '{slot}号地 · 空地',
     emptyText: '这块地现在是空的，没有可互动的内容。',
     giantTitle: '{slot}号地 · {crop}（巨大化）',
@@ -633,13 +655,13 @@ export const FSFARM_DISPLAY = {
     goldProtection: '金巨大化受到保护，不能偷金巨大化，只能由东道主采收。',
     gigantamaxTitle: '{slot}号地 · 极巨化{crop}',
     gigantamaxProtection: '极巨化受到保护，任何访客（包括持金独轮车）都不能偷，只能由东道主采收。',
-    giantNoRemaining: '本次拜访的 4 次互动已用完，无法偷取巨大化作物。',
+    giantNoRemaining: '本次拜访的偷菜额度已用完，无法偷取巨大化作物。',
     giantReward: '{crop} ×{count}',
     giantRewardAlt: '四颗{crop}的基础产量总和',
-    giantSteal: '金独轮车偷取巨大化：偷取成功获得 {reward}（四颗作物基础产量总和，已放入你的农场仓库）；巨大化消失并变为四株花期的对应小作物，四格清空为基础状态，不额外减产。本次偷取消耗 1 次互动。',
+    giantSteal: '金独轮车偷取巨大化：偷取成功获得 {reward}（四颗作物基础产量总和，已放入你的农场仓库）；巨大化消失并变为四株花期的对应小作物，四格清空为基础状态，不额外减产。本次偷取消耗 3 次偷菜额度。',
     giantStealButton: '用金独轮车偷巨大化（所得进仓库）',
-    giantUnavailable: '普通巨大化作物只能由东道主采收；访客持有金独轮车时可以偷取普通巨大化，偷后变为四株花期的对应小作物；金巨大化受到保护，不能偷金巨大化，只能由东道主采收。',
-    mineGiantStealDesc: '偷取巨大化果实：尝试偷取后，所得会直接放入你的农场仓库；本次偷取消耗 1 次互动。',
+    giantUnavailable: '普通巨大化作物需要访客持有金独轮车才能偷取（消耗 3 次偷菜额度）；你当前未持有金独轮车。金巨大化与极巨化受到保护，任何访客都不能偷取。',
+    mineGiantStealDesc: '偷取巨大化果实：尝试偷取后，所得会直接放入你的农场仓库；本次偷取消耗 1 次偷菜额度。',
     mineGiantStealButton: '偷取巨大化果实',
     mineGiantNeedWheel: '偷取巨大化果实需要独轮手推车或金独轮车：持有 1 个即可，不消耗。可在供销社农具类别购买。',
     mineTitle: '你被伪装的土豆地雷骗了！',
@@ -651,11 +673,11 @@ export const FSFARM_DISPLAY = {
     blockedDry: '这株作物因干涸枯死了。',
     blockedHint: '需要东道主清理后才能重新种植。',
     estimated: '预估收成：',
-    remainingInline: '当前拜访剩余互动次数：{remaining}/{max}',
-    usedUp: '本次拜访的 4 次互动已用完，请等待冷却结束后重新发起拜访。',
+    remainingInline: '当前拜访剩余额度：照料 {help}/{maxHelp} · 偷菜 {steal}/{maxSteal}',
+    usedUp: '本次拜访的偷菜额度已用完，请等待冷却结束后重新发起拜访。',
     resultActionsTitle: '结果期互动',
-    stealNormalGold: '可使用金独轮车偷菜：偷取所得为偷前预计最终产量与偷后东道主保留预计产量之差（至少1；整株偷光则获得偷前预计产量），直接放入你的农场仓库；普通作物回退到花期并减产50%，若偷后最终产量≤1会被偷光。金独轮车还可偷取普通巨大化作物，不能偷金巨大化。',
-    stealNormal: '可使用独轮手推车偷菜：偷取所得为偷前预计最终产量与偷后东道主保留预计产量之差（至少1；整株偷光则获得偷前预计产量），直接放入你的农场仓库；植物回退到花期并减产50%，若偷后最终产量≤1会被偷光。',
+    stealNormalGold: '可使用金独轮车偷菜：本次偷取消耗 1 次偷菜额度；偷取所得为偷前预计最终产量与偷后东道主保留预计产量之差（至少1；整株偷光则获得偷前预计产量），直接放入你的农场仓库；普通作物回退到花期并减产50%，若偷后最终产量≤1会被偷光。金独轮车还可偷取普通巨大化作物（消耗 3 次偷菜额度），不能偷金巨大化或极巨化。',
+    stealNormal: '可使用独轮手推车偷菜：本次偷取消耗 1 次偷菜额度；偷取所得为偷前预计最终产量与偷后东道主保留预计产量之差（至少1；整株偷光则获得偷前预计产量），直接放入你的农场仓库；植物回退到花期并减产50%，若偷后最终产量≤1会被偷光。',
     stealGoldLabel: '用金独轮车偷菜',
     stealNormalLabel: '用独轮手推车偷菜',
     stealButtonTitle: '{label}（所得进仓库）',
@@ -670,6 +692,33 @@ export const FSFARM_DISPLAY = {
     noFertilizer: '你的农具背包里没有肥料',
     fertilizerUsed: '东道主当前生长阶段已经使用过肥料。',
     exhibitTitle: '东道主的展品',
+    helpUsedUp: '本次拜访的 6 次照料额度已用完。',
+    history: {
+      open: '拜访历史',
+      title: '拜访历史（最近 30 天）',
+      close: '关闭',
+      messagesTitle: '历史留言',
+      stealsTitle: '历史偷菜者',
+      messagesEmpty: '最近 30 天没有收到留言',
+      stealsEmpty: '最近 30 天没有被偷记录',
+      revenge: '复仇',
+      revenging: '发起复仇…',
+      revengeConfirmTitle: '确认复仇',
+      revengeConfirmText: '将对 {name} 发起复仇拜访：0 次照料额度、3 次偷菜额度、无冷却。确定吗？',
+      confirm: '复仇',
+      cancel: '取消',
+      closeAction: '关闭',
+      loadError: '拜访历史加载失败，请稍后重试',
+      stealSummary: '{count} 次偷取 · 共 {taken} 个',
+      giantTag: '巨大化',
+      groupNote: '同一人 29 分钟内的多次偷菜合并为一条；仅展示最近 30 天的记录。',
+      loadMore: '加载更多',
+      loadingMore: '加载中…',
+      noMore: '没有更多记录了',
+      revengeCredits: '有效复仇券：{n} 张',
+      revengeNoCredits: '暂无有效复仇券',
+      revengeTargetOffline: '对方离线中，暂时无法复仇',
+    },
     message: {
       title: '留下你的拜访留言吧',
       confirm: '确定',
@@ -678,6 +727,23 @@ export const FSFARM_DISPLAY = {
       maxChars: 30,
       tooLong: '留言最多 {max} 个字，请删减后再提交。',
     },
+  },
+  batchSelect: {
+    hint: '请点击亮起的地块选择目标，或按住拖动滑动框选：从空白/未选格开始拖为追加选中，从已选绿格开始拖为取消框内已选格；点一下亮起格变绿，再点绿格取消；选好后再次点击左侧边框亮绿的一键按钮确认。',
+    noneSelected: '还没有选中任何地块：请先点击亮起的地块，选好后再点一次按钮确认。',
+    cancel: '取消选格',
+    selectedCount: '已选 {count} 格',
+    eligibleCount: '可选 {count} 格',
+    eligibleNone: '当前没有可执行该一键操作的地块。',
+    noEligibleTitle: '暂无可一键操作的地块',
+    compostNoCrops: '农场上没有可沤肥的作物。',
+    compostAllBuff: '全部作物所在格仍有生效中的翻地沤肥增益：需要先采收下一棵作物，沤肥增益消耗后才能再次沤肥。',
+    compostSomeBuff: '部分地块仍处于翻地沤肥生效中（需先采收下一棵作物），其余作物尚未到花期或结果期。',
+    compostNotMature: '作物尚未到花期或结果期：翻地沤肥仅可在花期或结果期使用。',
+    compostGroupBuff: '巨大化组内有地块的沤肥增益仍在生效中：需要先采收整组后，才能再次沤肥。',
+    compostStatusBuff: '生效中·需先采收',
+    compostStatusStage: '需花期/结果期',
+    compostStatusNone: '暂无可沤肥地块',
   },
   reland: {
     title: '更换土地',
@@ -705,7 +771,25 @@ export const FSFARM_DISPLAY = {
   },
   settings: {
     title: '农场设置',
-    subtitle: '仅服务器 owner 可修改；设置直接写入 Discord 指令版共用的线上配置。',
+    subtitle: '个人设置仅对当前账号生效并自动保存。',
+    personalTitle: '个人设置',
+    personalSubtitle: '仅对当前账号生效，切换后自动保存。',
+    boxPlantTitle: '框选播种',
+    boxPlantNote: '开启：一键播种时先选择种子，再点选或滑动框选地块；关闭：选择种子后直接对所有可播种空地一键播种。',
+    boxPlantSaved: '框选播种设置已保存',
+    boxHarvestTitle: '框选收割',
+    boxHarvestNote: '开启：一键收割时先点选或滑动框选可收割地块；关闭：点击后直接收割所有已到结果期的自有作物。',
+    boxClearTitle: '框选清理',
+    boxClearNote: '开启：一键清理时先点选或滑动框选受损地块；关闭：点击后直接清理所有被偷光、被暴雨摧毁或因干涸枯死的自有地块。',
+    boxCompostTitle: '框选沤肥',
+    boxCompostNote: '开启：一键沤肥时先点选或滑动框选可沤肥地块；关闭：点击后直接对所有可沤肥作物结算。仍仅普通巨大化四株可沤肥，金巨大化与极巨化不可沤肥。',
+    boxFertilizeTitle: '框选施肥',
+    boxFertilizeNote: '开启：一键施肥时选择肥料后进入选格；关闭：选择肥料后直接对所有可施肥的自有作物施肥，每块地消耗1份所选肥料。',
+    darkTitle: '深色模式',
+    darkNote: '默认白天模式；开启后农场网页切换为深色配色。',
+    darkSaved: '深色模式设置已保存',
+    toggleOn: '已开启',
+    toggleOff: '已关闭',
     runTitle: '运行参数',
     giantPctLabel: '巨大化概率（%）',
     visitCooldownLabel: '拜访冷却（分钟）',
@@ -723,7 +807,7 @@ export const FSFARM_DISPLAY = {
     placeholderFallback: '',
     resetDemo: { title: '重置演示数据', text: '将清空全部本地账号、土地、作物、背包与拜访记录，恢复初始演示状态。确认继续吗？', confirm: '重置数据' },
     uproot: { title: '铲除作物', text: '铲除后会清空这块地且不返还种子，确认铲除吗？', confirm: '铲除' },
-    compost: { title: '翻地沤肥', text: '会清空当前作物，让这块地下一棵作物产量×{mult}（+{pct}%）{golden}。确认翻地沤肥吗？', golden: '（金锄头生效）', confirm: '翻地沤肥' },
+    compost: { title: '翻地沤肥', text: '会清空当前作物，让这块地下一棵作物产量×{mult}（+{pct}%）{golden}。确认翻地沤肥吗？', golden: '（金档生效）', confirm: '翻地沤肥' },
   },
   errors: {
     unknownOperation: '未知操作',
@@ -736,24 +820,86 @@ export const FSFARM_DISPLAY = {
   tools: {
     effects: {
       WHEELBARROW: '拜访时可偷普通结果期作物：获得偷前预计最终产量与偷后东道主保留预计产量之差（至少1；整株偷光则获得偷前预计产量），直接放入你的农场仓库；东道主作物回退花期并减产50%；持有即可无限使用，不消耗',
-      GOLDEN_HOE: '翻地沤肥时自动生效：下一棵作物产量 ×3（+200%，普通锄头为 ×2）；持有即可永久使用，不消耗。金巨大化配方要求四格都用金锄头翻地沤肥并保持满额，四格同种可金化作物且都处于结果期，触发格本次生长还使用过金坷垃；保底普通巨大化后独立判定10%金化，失败保留普通巨大化。金坷垃只要求触发格。',
-      DIAMOND_HOE: '拥有后左侧出现「一键沤肥」，必须二次确认；将花期/结果期、未巨大化、未受损且尚未沤肥的自有作物翻地沤肥，下一棵作物产量 ×3（+200%，与金锄头一致）；离线禁用；永久持有、不消耗',
+      GOLDEN_HOE: '翻地沤肥时自动生效：下一棵作物产量 ×3（+200%，普通锄头为 ×2）；持有即可永久使用，不消耗。金巨大化配方要求四格都用金/钻石锄头翻地沤肥并保持满额，四格同种可金化作物且都处于结果期，触发格本次生长还使用过金坷垃；保底普通巨大化后独立判定10%金化，失败保留普通巨大化。金坷垃只要求触发格。',
+      DIAMOND_HOE: '拥有后左侧出现「一键沤肥」；个人设置开启「框选沤肥」时先选格并二次确认，关闭后直接对全部可沤肥作物结算；将花期/结果期、未巨大化、未受损且尚未沤肥的自有作物翻地沤肥，下一棵作物产量 ×3（+200%，与金锄头一致）；离线禁用；永久持有、不消耗',
       POTATO_MINE: '消耗品：售价50资历，每人每24小时限购1个，库存不限；选择有作物的地块埋设土豆地雷，每次消耗1个；拜访者会看到埋雷格所在的2×2区域伪装成埋雷格作物的巨大化果实，尝试偷取会触发地雷：扣除100资历（不足100扣到0）并立即进入拜访冷却。',
-      HERBICIDE_SPRAY: '消耗品：售价75资历，每人每24小时限购2个，库存不限；拜访偷菜触发土豆地雷时自动消耗1个，免疫本次资历伤害与地雷强制冷却，并拆除对应土豆地雷、解除伪装巨大化；每次消耗1个。',
+      HERBICIDE_SPRAY: '消耗品：售价75资历，每人每24小时限购2个，库存不限；拜访偷菜触发土豆地雷时自动消耗1个，免疫本次资历伤害与地雷强制冷却，并拆除对应土豆地雷、解除伪装巨大化；当白名单作物配置为“农具：除草剂”必变异条件时，可在普通结果期作物或普通巨大化详情页手动消耗1个，立即使其发生100%道具化变异；每次消耗1个。',
       GOLDEN_WATERING_CAN: '农场地图左侧可一键给所有可浇水的自有作物浇水；红土地无需浇水，不会显示该按钮；持有即可永久使用，不消耗',
       GOLDEN_GLOVES: '农场地图左侧可一键给所有可除草的自有作物除草（每块最终产量 +10%）；红土地自动满额获得除草加成，无需使用；持有即可永久使用，不消耗',
-      GOLDEN_WHEELBARROW: '拜访时可偷普通结果期作物：获得偷前预计最终产量与偷后东道主保留预计产量之差（至少1；整株偷光则获得偷前预计产量），直接放入你的农场仓库；也可偷普通巨大化作物，额外获得四颗作物的基础产量总和（4×作物基础产量，不含土地/除草/肥料/天气增幅）并放入仓库；巨大化拆回四株干净花期小作物，不额外减产；金巨大化受到保护，不能偷金巨大化，只能由东道主采收；普通作物仍回退花期并减产50%；持有即可无限使用，不消耗',
-      GOLDEN_SHOVEL: '农场地图左侧可一键清理被偷光、被暴雨摧毁或因干涸枯死的地块，恢复为空地，原有翻地沤肥等加成保留；离线模式中禁用；持有即可永久使用，不消耗',
+      GOLDEN_WHEELBARROW: '拜访时可偷普通结果期作物：获得偷前预计最终产量与偷后东道主保留预计产量之差（至少1；整株偷光则获得偷前预计产量），直接放入你的农场仓库；也可偷普通巨大化作物，额外获得四颗作物的基础产量总和（4×作物基础产量，不含土地/除草/肥料/天气增幅）并放入仓库；巨大化拆回四株干净花期小作物，不额外减产；金巨大化与极巨化受到保护，任何访客都不能偷取，只能由东道主采收；普通作物仍回退花期并减产50%；持有即可无限使用，不消耗',
+      GOLDEN_SHOVEL: '农场地图左侧可一键清理被偷光、被暴雨摧毁或因干涸枯死的地块，恢复为空地，原有翻地沤肥等加成保留；个人设置开启「框选清理」时先选格并二次确认，关闭后直接清理全部受损地块；离线模式中禁用；持有即可永久使用，不消耗',
       RADIO: '拥有后，在显示天气详情时会用括号附上下一次天气预报，预报有10%的概率出错；永久持有、不消耗',
-      MOWER: '可在「我的农场」点击「一键收割」，一次采收所有已到结果期的自有作物（包括可采收的巨大化/极巨化作物）；永久持有、不消耗',
-      BASIN: '可在「我的农场」点击「一键施肥」，选择一种肥料后给所有符合条件的自有作物施肥；每块地各消耗1份所选肥料，并遵守每阶段限一次、结果期不可用等规则；永久持有、不消耗',
-      SEED_BAG: '可在「我的农场」点击「一键播种」，选择种子后在所有空地上种植；每块空地消耗1粒对应种子；永久持有、不消耗',
+      MOWER: '可在「我的农场」点击「一键收割」；个人设置开启「框选收割」时先选格并二次确认，关闭后直接采收所有已到结果期的自有作物（包括可采收的巨大化/极巨化作物）；永久持有、不消耗',
+      BASIN: '可在「我的农场」点击「一键施肥」，选择一种肥料后给符合条件的自有作物施肥；个人设置开启「框选施肥」时先选格并二次确认，关闭后选完肥料直接对所有可施肥作物施肥；每块地各消耗1份所选肥料，并遵守每阶段限一次、结果期不可用等规则；永久持有、不消耗',
+      SEED_BAG: '可在「我的农场」点击「一键播种」；默认先选择种子并进入选格，在个人设置关闭「框选播种」后选择种子将直接对所有可播种空地播种；每块空地消耗1粒对应种子；永久持有、不消耗',
       TV: '可在「我的农场」的「展品配置」中选择「复古电视机」摆上展台；永久持有、不消耗',
       FERTILIZER_GROWTH: '生长增快 {minutes} 分钟',
       FERTILIZER_YIELD: '产量提升 {yieldPct}%',
       FERTILIZER_NONE: '未配置效果',
       FERTILIZER_BLACK_NOTE: '（{land}肥料加速生长效果为1/4，产量提升不变）',
     },
+  },
+  techTree: {
+    title: '科技树',
+    subtitle: '在这里提升你的作物的各种效果。',
+    loading: '科技树加载中…',
+    loadingFailed: '科技树加载失败：{message}',
+    retry: '重试',
+    edit: '编辑模式',
+    exitEdit: '退出编辑模式',
+    editingHint: '编辑模式已开启：左键点击空白处添加节点；按住节点可拖动；点击节点打开右侧编辑面板。',
+    readOnly: '只读预览 · 仅所有者可编辑',
+    empty: '还没有节点',
+    emptyEdit: '左键点击空白处添加第一个节点',
+    nodeDetail: '节点详情',
+    nodeEdit: '节点编辑',
+    name: '节点名字',
+    description: '简介',
+    effects: '效果数值',
+    effectDesc: '效果说明',
+    costs: '消耗品',
+    prereqs: '前置节点（全部满足）',
+    successors: '后置节点（自动反推）',
+    costAdd: '添加消耗品',
+    effectAdd: '添加效果',
+    saveNode: '保存节点',
+    deleteNode: '删除节点',
+    cancel: '取消',
+    noDesc: '（暂无简介）',
+    noEffect: '暂无效果数值',
+    noCost: '暂无消耗品',
+    noPre: '无',
+    noPost: '无',
+    nodeSaved: '节点已保存，全服即时生效',
+    treeSaved: '科技树已保存，全服即时生效',
+    nodeDeleted: '节点已删除',
+    deleteConfirmTitle: '删除节点',
+    deleteConfirmText: '确定删除“{name}”吗？所有以它为前置的节点会同时去掉这条前置。',
+    deleteConfirm: '删除',
+    selectNodeHint: '点击任意节点查看详情；仅所有者可开启编辑模式。',
+    editPanelHint: '点击节点打开编辑面板；左键点击空白处可新增节点。',
+    nodeIcon: '节点图标（可选）',
+    nodeIconNone: '未选图标：节点内显示名字前两个字',
+    nodeIconPick: '选择图标（作物果实 / 种子 / 农具）',
+    nodeIconClear: '清除图标',
+    nodeIconFruit: '作物果实',
+    nodeIconSeed: '种子',
+    nodeIconTool: '农具',
+    nodeIconUpgrade: '作物升级',
+    nodeSize: '节点大小（像素）',
+    nodeSizeSlider: '节点大小滑块',
+    unlockedBadge: '已解锁 · 生效中',
+    unlockButton: '解锁',
+    unlockNeedPrereq: '前置未解锁：',
+    unlockNeedCost: '消耗品不足：',
+    rulesTitle: '科技树详细规则',
+  },
+  workshop: {
+    title: '农场作坊',
+    subtitle: '用资历解锁工作站，用作物果实加工成产物。',
+    loading: '农场作坊加载中…',
+    loadingFailed: '农场作坊加载失败：{message}',
+    retry: '重试',
   },
 } as const;
 
@@ -769,8 +915,9 @@ export function formatDisplayText(template: string, params: Record<string, unkno
 
 import { DEFAULT_FARM_GAME_CONFIG, type FarmGameConfig } from './farm-config';
 /** 生成运行时显示清单：后台可变的配置值在这里注入后端文案，前端只渲染结果。 */
-export function buildFsFarmDisplay(options: { visitCooldownMinutes?: number; tuning?: FarmGameConfig } = {}) {
-  const raw = Number(options.visitCooldownMinutes);
+export function buildFsFarmDisplay(options: { visitCooldownMinutes?: number; tuning?: FarmGameConfig; testMode?: boolean } = {}) {
+  const testMode = options.testMode === true;
+  const raw = testMode ? 0 : Number(options.visitCooldownMinutes);
   const cooldownMinutes = Number.isFinite(raw) && raw >= 0 ? Math.trunc(raw) : 60;
   const cfg = options.tuning || DEFAULT_FARM_GAME_CONFIG;
   const d: any = JSON.parse(JSON.stringify(FSFARM_DISPLAY));
@@ -793,25 +940,40 @@ export function buildFsFarmDisplay(options: { visitCooldownMinutes?: number; tun
     void src;
   }
   d.farm.badges.dry = `干涸 · 生长速度 ×${cfg.dryGrowthRatePct / 100}（速率${cfg.dryGrowthRatePct}%）`;
-  d.farm.detail.actionCompostGolden = `翻地沤肥（金锄头：下一棵产量×${mult(cfg.goldCompostBonusPct)}）`;
+  d.farm.detail.actionCompostGolden = `金档翻地沤肥（金锄头/钻石锄头：下一棵产量×${mult(cfg.goldCompostBonusPct)}）`;
   d.farm.detail.goldGiantDropHint = `采收金巨大化可获得作物 ×${cfg.giantYieldMultiplier} 与对应金巨大化雕像×1；雕像不消耗，可在我的展品中切换或撤下。`;
   d.farm.detail.gigantamaxYieldPrefix = `预计最终总产量（中心最终预估×${cfg.gigantamaxYieldMultiplier}）：`;
-  d.farm.exhibit.recipeHint = `金巨大化配方：四格都用金锄头翻地沤肥（满额产量×${mult(cfg.goldCompostBonusPct)}）、四格同种可金化作物且都处于结果期，触发格本次生长还使用过金坷垃；保底普通巨大化后独立判定${cfg.goldGiantChancePct}%金化，失败保留普通巨大化。金坷垃只要求触发格。`;
-  d.farm.gigantamax.recipeHint = `极巨化配方：九格同种作物、九格全部结果期、九格都用金锄头翻地沤肥（满额产量×${mult(cfg.goldCompostBonusPct)}）；请按普通肥料→高级肥料→金坷垃完成三连，第三环后一次性判定${cfg.gigantamaxChancePct}%，成功率对应采收中心最终预估×${cfg.gigantamaxYieldMultiplier}；当前只提供下一环肥料。`;
-  d.farm.offline.notice = `离线期间作物暂停生长，天气对田地失效；本人和访客只能查看，不能进行田地操作。离线收益每满${cfg.offlinePeriodMinutes}分钟按所有在土作物配置的基础产量逐格累计${cfg.offlineYieldPct}%，每格巨大化也计；不足一个周期无收益，关闭时一次性入仓。`;
+  d.farm.exhibit.recipeHint = `金巨大化配方：四格都用金/钻石锄头翻地沤肥（满额产量×${mult(cfg.goldCompostBonusPct)}）、四格同种可金化作物且都处于结果期，触发格本次生长还使用过金坷垃；保底普通巨大化后独立判定${cfg.goldGiantChancePct}%金化，失败保留普通巨大化。金坷垃只要求触发格。`;
+  d.farm.gigantamax.recipeHint = `极巨化配方：九格同种作物、九格全部结果期、九格都用金/钻石锄头翻地沤肥（满额产量×${mult(cfg.goldCompostBonusPct)}）；请按普通肥料→高级肥料→金坷垃完成三连，第三环后一次性判定${cfg.gigantamaxChancePct}%，成功率对应采收中心最终预估×${cfg.gigantamaxYieldMultiplier}；当前只提供下一环肥料。`;
+  const offlinePeriodText = cfg.offlinePeriodMinutes % 60 === 0 ? `${cfg.offlinePeriodMinutes / 60}小时` : `${cfg.offlinePeriodMinutes}分钟`;
+  const offlineRewardRules = farmOfflineRewardRuleText(cfg);
+  d.farm.offline.buttonTitleIdle = `开启离线模式：作物暂停生长，天气对田地失效；期间只能查看，不能进行田地操作。\n离线收益：\n${offlineRewardRules}`;
+  d.farm.offline.buttonTitleActive = `已离线：{duration}\n关闭离线模式并结算离线收益。\n离线收益：\n${offlineRewardRules}`;
+  d.farm.offline.notice = `离线期间作物暂停生长，天气对田地失效；本人和访客只能查看，不能进行田地操作。离线收益每满${offlinePeriodText}按有效在土作物的种子基础产量累计${cfg.offlineYieldPct}%，巨大化、极巨化不计入；不足一个周期无收益，关闭时一次性入仓。`;
   d.visit.hint = formatDisplayText(FSFARM_DISPLAY.visit.hint, { cooldownMinutes });
-  const visitText = (s: string) => s.replace(/最多\s*\d+\s*个字/g, `最多${cfg.visitMessageMaxChars}个字`).replace(/减产50%/g, `减产${cfg.theftPenaltyPct}%`).replace(/互动\s*4\s*次/g, `互动${cfg.visitInteractions}次`).replace(/4×作物基础产量/g, `${cfg.giantStealBaseMultiplier}×作物基础产量`).replace(/最终产量 \+10%/g, `最终产量 +${cfg.weedBonusPct}%`);
+  const visitText = (s: string) => s.replace(/最多\s*\d+\s*个字/g, `最多${cfg.visitMessageMaxChars}个字`).replace(/减产\d+%/g, `减产${cfg.theftPenaltyPct}%`).replace(/互动\s*4\s*次/g, `互动${cfg.visitInteractions}次`).replace(/4×作物基础产量/g, `${cfg.giantStealBaseMultiplier}×作物基础产量`).replace(/最终产量 \+10%/g, `最终产量 +${cfg.weedBonusPct}%`);
   d.visit.subtitle = visitText(FSFARM_DISPLAY.visit.subtitle);
   d.visit.helpWeed = `· 帮忙除草：最终产量 +${cfg.weedBonusPct}%，每阶段一次{autoNote}。`;
   d.visit.message.placeholder = `最多${cfg.visitMessageMaxChars}字`;
   d.visit.message.maxChars = cfg.visitMessageMaxChars;
   for (const k of Object.keys(d.visit)) { const v = (d.visit as Record<string, unknown>)[k]; if (typeof v === 'string') (d.visit as Record<string, unknown>)[k] = visitText(v); }
   for (const k of Object.keys(d.tools.effects as Record<string, unknown>)) { const v = (d.tools.effects as Record<string, unknown>)[k]; if (typeof v === 'string') (d.tools.effects as Record<string, unknown>)[k] = visitText(v).replace(/×3（\+200%，普通锄头为 ×2）/g, `×${mult(cfg.goldCompostBonusPct)}（+${cfg.goldCompostBonusPct}%，普通锄头为 ×${mult(cfg.normalCompostBonusPct)}）`).replace(/\+10%/g, `+${cfg.weedBonusPct}%`).replace(/独立判定10%金化/g, `独立判定${cfg.goldGiantChancePct}%金化`); }
-  d.tools.effects.DIAMOND_HOE = `拥有后左侧出现「一键沤肥」，必须二次确认；将花期/结果期、未巨大化、未受损且尚未沤肥的自有作物翻地沤肥，下一棵作物产量 ×${mult(cfg.goldCompostBonusPct)}（+${cfg.goldCompostBonusPct}%，与金锄头一致）；离线禁用；永久持有、不消耗`;
-  d.farm.careDiamondConfirmText = `将影响 {count} 块地：清空这些地块的当前作物，并生成与金锄头一致的沤肥增益（下一棵作物产量×${mult(cfg.goldCompostBonusPct)}，+${cfg.goldCompostBonusPct}%）。确认继续吗？`;
+  d.tools.effects.DIAMOND_HOE = `拥有后左侧出现「一键沤肥」：第一次点击亮起可沤肥地块（含普通巨大化整组），点选或滑动框选变绿后可取消，再次点击按钮仅对绿格结算；普通地块下一棵作物产量 ×${mult(cfg.goldCompostBonusPct)}（+${cfg.goldCompostBonusPct}%，与金锄头一致）；仅普通巨大化四株可一键沤肥（整组清除且不收获、每格沤肥增益翻倍），金巨大化与极巨化不能沤肥，只能采收；离线禁用；永久持有、不消耗`;
+  d.farm.careDiamondConfirmText = `将影响 {count} 块地：普通地块清空当前作物并生成与金锄头一致的沤肥增益（下一棵作物产量×${mult(cfg.goldCompostBonusPct)}，+${cfg.goldCompostBonusPct}%）；普通巨大化整组四株清除且不收获、每格获得双倍沤肥增益；金巨大化与极巨化不可沤肥。`;
   d.farm.detail.actionCompost = '翻地沤肥';
-  d.farm.detail.compostGolden = ' · 金锄头已生效';
+  d.farm.detail.compostGolden = ' · 金档已生效（金锄头/钻石锄头）';
   d.farm.detail.buffNext = FSFARM_DISPLAY.farm.detail.buffNext;
   d.farm.detail.fertilizerTitle = '使用肥料 · 每个生长阶段限一次';
+  if (testMode) {
+    // 仅 testing（TEST_MODE）生效：拜访冷却视为 0，不改数据库配置；正式服不带 TEST_MODE 自动回到上面的常规文案与冷却逻辑
+    d.visit.hint = '当前为测试服（TEST_MODE）：拜访冷却已关闭，普通拜访可随时重新发起（每次重新发起仍为 6 次照料额度 + 3 次偷菜额度）；踩中土豆地雷只清空本次额度、不产生冷却。';
+    d.visit.subtitle = `${d.visit.subtitle} 当前测试服不设拜访冷却。`;
+    d.visit.usedUp = '本次拜访的偷菜额度已用完，请重新发起拜访获取新额度（当前测试服无冷却）。';
+    d.visit.helpUsedUp = '本次拜访的 6 次照料额度已用完，请重新发起拜访获取新额度（当前测试服无冷却）。';
+    d.visit.giantNoRemaining = '本次拜访的偷菜额度已用完，可立即重新发起拜访获取新额度（当前测试服无冷却）。';
+    d.settings.visitCooldownNote = '测试服固定不启用拜访冷却（此输入框不生效）。';
+    d.tools.effects.POTATO_MINE = String(d.tools.effects.POTATO_MINE).replace('并立即进入拜访冷却', '并清零本次照料与偷菜额度（当前测试服不产生冷却）');
+    d.tools.effects.HERBICIDE_SPRAY = String(d.tools.effects.HERBICIDE_SPRAY).replace('免疫本次资历伤害与地雷强制冷却', '免疫本次资历伤害与地雷强制冷却（当前测试服本身无冷却）');
+  }
   return d;
 }

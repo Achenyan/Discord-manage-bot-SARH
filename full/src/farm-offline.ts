@@ -1,3 +1,6 @@
+import { commitRequired } from './settlement';
+import { parseFarmFertBoostEvents } from './farm/growth';
+import { farmOfflineRewardRuleText } from './farm-offline-text';
 /** FS农场 · 离线模式：冻结成长/天气，按开启时的配置快照周期结算基础产量 */
 import type { Env } from './types';
 import { getFarmGameConfig } from './farm-config';
@@ -28,6 +31,8 @@ export interface FarmOfflineToggleResult {
   rewards?: FarmOfflineReward[];
   rewardText?: string;
   showPopup?: boolean;
+  /** 开启离线模式时返回的完整收益规则，供 Discord 等调用方按需追加展示。 */
+  rewardRuleText?: string;
 }
 
 export async function getFarmOfflineStatus(db: D1Database, guildId: string, userId: string, prefetchedPlayer?: { offline_mode?: number; offline_started_at?: number | null } | null): Promise<FarmOfflineStatus> {
@@ -58,9 +63,9 @@ export function formatFarmOfflineReward(rewards: FarmOfflineReward[]): string {
 }
 
 /**
- * 计算本次离线收益。每格作物按配置的基础 harvest_amount 计（巨大化占四格即计四次）；
- * 各作物按 floor(基础总量 × 周期数 ÷ 2) 累计向下取整，余数留在同一作物的累计里。
- * 已被摧毁/枯死/偷光的残留地块不产出。
+ * 计算本次离线收益。只看普通地块（COALESCE(giant_id,0)=0）：巨大化/极巨化（普通、金、极巨化）
+ * 不计入产量；每格按作物的种子基础 harvest_amount 计，再按 floor(基础总量 × 周期数 × yieldPct ÷ 100)
+ * 累计向下取整。已被摧毁/枯死/偷光的残留地块不产出。
  */
 export async function calculateFarmOfflineRewards(env: Env, guildId: string, userId: string, periods: number, yieldPct: number = 50): Promise<FarmOfflineReward[]> {
   const n = Math.max(0, Math.floor(Number(periods) || 0));
@@ -68,7 +73,7 @@ export async function calculateFarmOfflineRewards(env: Env, guildId: string, use
   const rawYield = Number(yieldPct);
   const pct = Number.isFinite(rawYield) && rawYield >= 0 ? Math.min(100000, rawYield) : 50;
   const res = await env.DB
-    .prepare("SELECT p.crop_id AS crop_id, c.name AS name, c.harvest_amount AS harvest_amount, COUNT(*) AS plot_count FROM farm_plots p JOIN farm_crops c ON c.id = p.crop_id AND c.guild_id = p.guild_id WHERE p.guild_id = ? AND p.user_id = ? AND COALESCE(p.weather_destroyed, 0) = 0 AND COALESCE(p.dry_withered, 0) = 0 AND COALESCE(p.stolen_by, '') = '' GROUP BY p.crop_id, c.name, c.harvest_amount ORDER BY p.crop_id ASC")
+    .prepare("SELECT p.crop_id AS crop_id, c.name AS name, c.harvest_amount AS harvest_amount, COUNT(*) AS plot_count FROM farm_plots p JOIN farm_crops c ON c.id = p.crop_id AND c.guild_id = p.guild_id WHERE p.guild_id = ? AND p.user_id = ? AND COALESCE(p.weather_destroyed, 0) = 0 AND COALESCE(p.dry_withered, 0) = 0 AND COALESCE(p.stolen_by, '') = '' AND COALESCE(p.giant_id, 0) = 0 GROUP BY p.crop_id, c.name, c.harvest_amount ORDER BY p.crop_id ASC")
     .bind(guildId, userId)
     .all<{ crop_id: number; name: string; harvest_amount: number; plot_count: number }>();
   const out: FarmOfflineReward[] = [];
@@ -88,14 +93,6 @@ function parseNumberArray(raw: unknown): Array<number | null> {
   } catch { return []; }
 }
 
-function parseEventArray(raw: unknown): Array<{ at: number; minutes: number; itemId?: number }> {
-  try {
-    const a = typeof raw === 'string' ? JSON.parse(raw || '[]') : raw;
-    if (!Array.isArray(a)) return [];
-    return a.map((e: any) => ({ at: Number(e?.at), minutes: Number(e?.minutes), ...(Number.isInteger(Number(e?.itemId)) && Number(e?.itemId) > 0 ? { itemId: Number(e.itemId) } : {}) })).filter((e) => Number.isFinite(e.at) && e.at > 0 && Number.isFinite(e.minutes) && e.minutes > 0);
-  } catch { return []; }
-}
-
 function sqlUtcFromMs(ms: number): string {
   return new Date(ms).toISOString().replace('T', ' ').replace(/Z$/, '');
 }
@@ -106,7 +103,7 @@ function shiftArray(raw: unknown, deltaMs: number): string {
 }
 
 function shiftEvents(raw: unknown, deltaMs: number): string {
-  return JSON.stringify(parseEventArray(raw).map((e) => ({ ...e, at: e.at + deltaMs })));
+  return JSON.stringify(parseFarmFertBoostEvents(raw).map((e) => ({ ...e, at: e.at + deltaMs })));
 }
 
 /** 开关离线模式：开启时记录配置快照；关闭时基础数据读取失败直接抛错，只有奖励查询、地块查询、时间线恢复全部成功才在同一 batch 中关闭并发收益 */
@@ -121,7 +118,14 @@ export async function toggleFarmOffline(env: Env, guildId: string, userId: strin
     const popupMs = Math.max(0, Math.trunc(cfg.offlinePopupMinMinutes)) * 60000;
     const upd = await env.DB.prepare("UPDATE farm_players SET offline_mode = 1, offline_started_at = ?, offline_period_ms = ?, offline_yield_pct = ?, offline_popup_min_ms = ?, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND COALESCE(offline_mode, 0) = 0 RETURNING offline_started_at").bind(now, periodMs, cfg.offlineYieldPct, popupMs, guildId, userId).first<{ offline_started_at: number }>();
     if (!upd) return { ok: false, active: false, message: '离线模式状态已变化，请重试。' };
-    return { ok: true, active: true, startedAt: Number(upd.offline_started_at), message: `离线模式已开启：作物暂停生长，天气变动对田地失效；每满${cfg.offlinePeriodMinutes}分钟按基础收获的${cfg.offlineYieldPct}%累计离线收益，关闭时一次性发放。` };
+    const periodText = cfg.offlinePeriodMinutes % 60 === 0 ? `${cfg.offlinePeriodMinutes / 60}小时` : `${cfg.offlinePeriodMinutes}分钟`;
+    return {
+      ok: true,
+      active: true,
+      startedAt: Number(upd.offline_started_at),
+      rewardRuleText: farmOfflineRewardRuleText(cfg),
+      message: `离线模式已开启：作物暂停生长，天气变动对田地失效；每满${periodText}按有效在土作物的种子基础产量累计${cfg.offlineYieldPct}%离线收益（巨大化、极巨化不计入），关闭时一次性发放。`,
+    };
   }
 
   const startedAt = Number(status.startedAt) || 0;
@@ -137,28 +141,30 @@ export async function toggleFarmOffline(env: Env, guildId: string, userId: strin
   // 奖励与地块查询均不允许 catch 成空结果；读取失败会向上抛出，关闭 batch 不会执行。
   const rewards = await calculateFarmOfflineRewards(env, guildId, userId, periods, yieldPct);
   const rewardText = formatFarmOfflineReward(rewards);
-  const plots = await env.DB.prepare('SELECT slot, planted_at, water_times, weather_sun_events, fert_boost_events, flowering_reset_at FROM farm_plots WHERE guild_id = ? AND user_id = ? ORDER BY slot ASC').bind(guildId, userId).all<any>();
+  const plots = await env.DB.prepare('SELECT id, state_version, slot, planted_at, water_times, weather_sun_events, fert_boost_events, flowering_reset_at FROM farm_plots WHERE guild_id = ? AND user_id = ? ORDER BY slot ASC').bind(guildId, userId).all<any>();
   const stmts: D1PreparedStatement[] = [
-    env.DB.prepare("UPDATE farm_players SET offline_mode = 0, offline_started_at = NULL, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND offline_mode = 1 AND offline_started_at = ? RETURNING user_id").bind(guildId, userId, startedAt),
+    env.DB.prepare("UPDATE farm_players SET offline_mode = 0, offline_started_at = NULL, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND offline_mode = 1 AND offline_started_at = ? AND (SELECT COUNT(*) FROM farm_plots WHERE guild_id = ? AND user_id = ?) = ? RETURNING user_id").bind(guildId, userId, startedAt, guildId, userId, plots.results.length),
   ];
   // 后续所有写入仅在刚才的条件关闭确实命中时执行；整批为同一事务。
   for (const p of plots.results ?? []) {
     const plantedMs = Date.parse(String(p.planted_at || '').replace(' ', 'T') + (String(p.planted_at || '').includes('Z') ? '' : 'Z'));
     const newPlanted = Number.isFinite(plantedMs) ? sqlUtcFromMs(plantedMs + durationMs) : String(p.planted_at || '');
     const resetAt = Number(p.flowering_reset_at) > 0 ? Number(p.flowering_reset_at) + durationMs : Number(p.flowering_reset_at) || 0;
-    stmts.push(env.DB.prepare("UPDATE farm_plots SET planted_at = ?, water_times = ?, weather_sun_events = ?, fert_boost_events = ?, flowering_reset_at = ?, state_version = COALESCE(state_version, 0) + 1, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND slot = ? AND changes() = 1")
-      .bind(newPlanted, shiftArray(p.water_times, durationMs), shiftArray(p.weather_sun_events, durationMs), shiftEvents(p.fert_boost_events, durationMs), resetAt, guildId, userId, Number(p.slot)));
+    stmts.push(env.DB.prepare("UPDATE farm_plots SET planted_at = ?, water_times = ?, weather_sun_events = ?, fert_boost_events = ?, flowering_reset_at = ?, state_version = COALESCE(state_version, 0) + 1, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND slot = ? AND id = ? AND COALESCE(state_version,0) = ?")
+      .bind(newPlanted, shiftArray(p.water_times, durationMs), shiftArray(p.weather_sun_events, durationMs), shiftEvents(p.fert_boost_events, durationMs), resetAt, guildId, userId, Number(p.slot), Number(p.id), Number(p.state_version)||0));
   }
   for (const r of rewards) {
     if (!(r.quantity > 0)) continue;
-    stmts.push(env.DB.prepare("INSERT INTO farm_inventory (guild_id, user_id, crop_id, quantity, updated_at) SELECT ?, ?, ?, ?, datetime('now') WHERE changes() = 1 ON CONFLICT(guild_id, user_id, crop_id) DO UPDATE SET quantity = farm_inventory.quantity + excluded.quantity, updated_at = datetime('now')")
+    stmts.push(env.DB.prepare("INSERT INTO farm_inventory (guild_id, user_id, crop_id, quantity, updated_at) SELECT ?, ?, ?, ?, datetime('now') WHERE 1 ON CONFLICT(guild_id, user_id, crop_id) DO UPDATE SET quantity = farm_inventory.quantity + excluded.quantity, updated_at = datetime('now')")
       .bind(guildId, userId, r.cropId, r.quantity));
   }
-  stmts.push(env.DB.prepare("INSERT INTO farm_offline_sessions (guild_id, user_id, started_at, ended_at, duration_ms, periods, reward_json) SELECT ?, ?, ?, ?, ?, ?, ? WHERE changes() = 1")
+  stmts.push(env.DB.prepare("INSERT INTO farm_offline_sessions (guild_id, user_id, started_at, ended_at, duration_ms, periods, reward_json) SELECT ?, ?, ?, ?, ?, ?, ?")
     .bind(guildId, userId, startedAt, endAt, durationMs, periods, JSON.stringify(rewards)));
   let results: D1Result[];
   try {
-    results = await env.DB.batch(stmts);
+    const committed = await commitRequired(env.DB, stmts);
+    if (!committed) return {ok:false,active:await isFarmerOffline(env.DB,guildId,userId),message:'离线模式或地块已变化，请刷新后重试'};
+    results = committed;
   } catch (e) {
     console.error('[farm offline] close batch error', e);
     return { ok: false, active: true, message: '关闭离线模式失败，状态未改变，请稍后重试。' };

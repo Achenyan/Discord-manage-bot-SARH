@@ -1,5 +1,6 @@
 /** 股票系统后台接口（仅所有者） */
 import { json, jsonError, requireOwner } from '../auth';
+import { hmacHex, safeEqual } from './signature';
 import { addAudit } from '../db';
 import { saveChartSnapshot } from '../chart-snap';
 import {
@@ -59,8 +60,8 @@ import {
   EXPOSURE_DEFAULT,
   TAX_DEFAULT,
   type ExposureConfig,
-  type TaxConfig,
 } from '../stock';
+import { validateTaxConfigInput } from '../accumulated-tax';
 import { settleDueBets, splitBetsOnLiquidation } from '../stockbet';
 import type { Env } from '../types';
 
@@ -610,27 +611,9 @@ export async function handleStockTax(request: Request, env: Env): Promise<Respon
   } catch {
     return jsonError(400, '请求体格式错误');
   }
-  const toTiers = (raw: unknown, label: string): { ok: true; tiers: { upto: number; rate: number }[] } | { ok: false; error: string } => {
-    if (raw === undefined || raw === null) return { ok: true, tiers: [] };
-    if (!Array.isArray(raw)) return { ok: false, error: `${label}梯度须为数组` };
-    if (raw.length > 12) return { ok: false, error: `${label}梯度最多 12 档` };
-    const tiers: { upto: number; rate: number }[] = [];
-    for (const item of raw) {
-      const src = (item ?? {}) as Record<string, unknown>;
-      const upto = typeof src.upto === 'number' ? src.upto : parseInt(String(src.upto ?? '').trim(), 10);
-      const rate = typeof src.rate === 'number' ? src.rate : parseInt(String(src.rate ?? '').trim(), 10);
-      if (!Number.isInteger(upto) || upto < 1 || upto > 1000000000) return { ok: false, error: `${label}梯度的累计达到值须为 1-1000000000 的整数` };
-      if (!Number.isInteger(rate) || rate < 0 || rate > 100) return { ok: false, error: `${label}梯度的税率须为 0-100 的整数（%）` };
-      if (tiers.some((t) => t.upto === upto)) return { ok: false, error: `${label}梯度的累计达到值不能重复` };
-      tiers.push({ upto, rate });
-    }
-    return { ok: true, tiers };
-  };
-  const day = toTiers(b.day, '日');
-  if (!day.ok) return jsonError(400, day.error);
-  const week = toTiers(b.week, '周');
-  if (!week.ok) return jsonError(400, week.error);
-  const cfg: TaxConfig = { day: day.tiers, week: week.tiers };
+  const parsed = validateTaxConfigInput(b);
+  if (!parsed.ok) return jsonError(400, parsed.error);
+  const cfg = parsed.config;
   const before = await getTaxConfig(env.DB, gid);
   await setTaxConfig(env.DB, gid, cfg);
   const after = await getTaxConfig(env.DB, gid);
@@ -848,19 +831,6 @@ export async function handleStockBroadcastConfig(request: Request, env: Env): Pr
 }
 
 // ---------------- 板块股：推送（热度机器人）与配置 ----------------
-async function hmacHex(secret: string, message: string): Promise<string> {
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(message));
-  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
 /** POST /api/integrations/stock —— 热度机器人推送各板块信息量（HMAC 签名） */
 /** 记一条「请求被拒」的明细：配置/签名出错时后台才看得见，而不是一片空白 */
 async function logRejectedPush(env: Env, reason: string, ts: string): Promise<void> {

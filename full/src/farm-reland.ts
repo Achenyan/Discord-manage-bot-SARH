@@ -1,7 +1,7 @@
 /** FS农场 · /更换土地（花费资历更换土地，清空当前作物及土地相关状态） */
 import type { Env } from './types';
 import { FARM_LANDS, FARM_SOIL_COLOR, getFarmLand, getFarmPlayer, type FarmLandDef, type FarmLandKey } from './farm';
-import { debitBatched, refundBatched } from './seniority';
+import { getBalance } from './seniority';
 import { isFarmerOffline, FARM_OFFLINE_BLOCK_MESSAGE } from './farm-offline';
 
 export const FARM_RELAND_BASE_COST = 1;
@@ -142,67 +142,42 @@ export async function changeFarmLand(env: Env, guildId: string, userId: string, 
   if (cost === null) {
     return { ok: false, code: 'limit', message: `已达到更换土地上限（终身最多成功更换${FARM_RELAND_MAX_TIMES}次），无法再次更换，未扣除资历。`, land: target, relandCount: completed };
   }
-  let pay: { ok: boolean; balance: number };
-  try {
-    pay = await debitBatched(
-      env.DB,
-      guildId,
-      userId,
-      cost,
-      `更换土地：${current.name} → ${target.name}`.slice(0, 60),
-      'FARM_RELAND',
-      target.key
-    );
-  } catch (e) {
-    console.error('[farm reland] debit error', e);
-    return { ok: false, code: 'error', message: '扣除资历失败，请稍后重试', balance: undefined };
-  }
-  if (!pay.ok) {
-    return { ok: false, code: 'insufficient', message: `资历不足：第${completed + 1}次更换土地需 ${cost} 资历，你当前只有 ${pay.balance}。`, balance: pay.balance, cost, relandCount: completed };
-  }
-
-  const refund = async (): Promise<number> => {
-    try {
-      return await refundBatched(env.DB, guildId, userId, cost, `更换土地失败退款：${target.name}`.slice(0, 60), 'FARM_RELAND_REFUND', target.key);
-    } catch (e) {
-      console.error('[farm reland] refund error', e);
-      return pay.balance;
-    }
-  };
-
-  // 只有条件更新命中（旧土地仍是 current）才提交清理；D1 batch 为事务。
-  const guard = `EXISTS (SELECT 1 FROM farm_players WHERE guild_id = ? AND user_id = ? AND land = ?)`;
+  const operationId = crypto.randomUUID();
+  const reason = `更换土地：${current.name} → ${target.name}`.slice(0, 60);
+  const landChange = env.DB.prepare(`UPDATE farm_players
+    SET land = ?, reland_count = COALESCE(reland_count, 0) + 1, updated_at = datetime('now')
+    WHERE guild_id = ? AND user_id = ? AND land = ? AND COALESCE(reland_count, 0) = ? AND offline_mode = 0
+      AND EXISTS (SELECT 1 FROM seniority_accounts WHERE guild_id = ? AND user_id = ? AND balance >= ?)
+    RETURNING land, reland_count`).bind(target.key, guildId, userId, current.key, completed, guildId, userId, cost);
+  const payment = env.DB.prepare("UPDATE seniority_accounts SET balance = balance - ?, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND changes() = 1 RETURNING balance")
+    .bind(cost, guildId, userId);
+  const ledger = env.DB.prepare(`INSERT INTO seniority_ledger (guild_id,user_id,delta,balance_after,reason,ref_type,ref_id)
+    SELECT ?, ?, ?, balance, ?, 'FARM_RELAND', ? FROM seniority_accounts
+    WHERE guild_id = ? AND user_id = ? AND changes() = 1`)
+    .bind(guildId, userId, -cost, reason, operationId, guildId, userId);
+  const cleanup = ['farm_plots', 'farm_plot_buffs', 'farm_giants', 'farm_giant_rolls', 'farm_gigantamax_rolls'].map(table =>
+    env.DB.prepare(`DELETE FROM ${table} WHERE guild_id = ? AND user_id = ? AND EXISTS
+      (SELECT 1 FROM seniority_ledger WHERE guild_id = ? AND user_id = ? AND ref_type = 'FARM_RELAND' AND ref_id = ?)`)
+      .bind(guildId, userId, guildId, userId, operationId));
   let results: D1Result[];
   try {
-    results = await env.DB.batch([
-      env.DB.prepare("UPDATE farm_players SET land = ?, reland_count = COALESCE(reland_count, 0) + 1, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND land = ? AND COALESCE(reland_count, 0) = ? RETURNING land, reland_count")
-        .bind(target.key, guildId, userId, current.key, completed),
-      env.DB.prepare(`DELETE FROM farm_plots WHERE guild_id = ? AND user_id = ? AND ${guard}`)
-        .bind(guildId, userId, guildId, userId, target.key),
-      env.DB.prepare(`DELETE FROM farm_plot_buffs WHERE guild_id = ? AND user_id = ? AND ${guard}`)
-        .bind(guildId, userId, guildId, userId, target.key),
-      env.DB.prepare(`DELETE FROM farm_giants WHERE guild_id = ? AND user_id = ? AND ${guard}`)
-        .bind(guildId, userId, guildId, userId, target.key),
-      env.DB.prepare(`DELETE FROM farm_giant_rolls WHERE guild_id = ? AND user_id = ? AND ${guard}`)
-        .bind(guildId, userId, guildId, userId, target.key),
-      env.DB.prepare(`DELETE FROM farm_gigantamax_rolls WHERE guild_id = ? AND user_id = ? AND ${guard}`)
-        .bind(guildId, userId, guildId, userId, target.key),
-    ]);
+    results = await env.DB.batch([landChange, payment, ledger, ...cleanup]);
   } catch (e) {
     console.error('[farm reland] change batch error', e);
-    const balance = await refund();
-    return { ok: false, code: 'error', message: `更换土地失败，已退还 ${cost} 资历，请稍后重试。`, balance };
+    return { ok: false, code: 'error', message: '更换土地失败，请刷新核对当前土地后重试。' };
   }
-  const changed = ((results[0]?.results ?? []) as Array<{ land?: string; reland_count?: number }>);
+  const changed = (results[0]?.results ?? []) as Array<{ land?: string; reland_count?: number }>;
+  const balance = (results[1]?.results?.[0] as { balance?: number } | undefined)?.balance;
   if (changed.length !== 1) {
-    const balance = await refund();
-    return { ok: false, code: 'conflict', message: `土地状态已发生变化，本次更换未成功，已退还 ${cost} 资历，请重新选择。`, balance };
+    const currentBalance = await getBalance(env.DB, guildId, userId);
+    if (currentBalance < cost) return { ok: false, code: 'insufficient', message: `资历不足，需要 ${cost}，当前 ${currentBalance}`, balance: currentBalance, cost, relandCount: completed };
+    return { ok: false, code: 'conflict', message: '土地状态已变化，本次未扣费，请刷新。', balance: currentBalance };
   }
   const relandCount = normalizeFarmRelandCount(changed[0]?.reland_count ?? completed + 1);
   return {
     ok: true,
     message: `已成功更换为${target.name}（第${relandCount}/${FARM_RELAND_MAX_TIMES}次），扣除 ${cost} 资历，土地上原有作物及翻地沤肥加成已全部清空。`,
-    balance: pay.balance,
+    balance,
     land: target,
     cost,
     relandCount,

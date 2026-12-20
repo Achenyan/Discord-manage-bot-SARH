@@ -1,11 +1,11 @@
 /** 拔除身份组到期/结束/撤销后的自动恢复（由 Cron 定时触发） */
 import { addMemberRole, removeMemberRole } from './discord';
-import { listDueUnroleRestores, markItemRestored } from './db';
+import { listDueUnroleRestores, markItemRestored, modDb } from './db';
 import type { Env } from './types';
 
 export async function processDueRestores(env: Env): Promise<{ processed: number }> {
   if (!env.BOT_TOKEN || !env.GUILD_ID) return { processed: 0 };
-  const due = await listDueUnroleRestores(env.DB);
+  const due = await listDueUnroleRestores(modDb(env));
   let processed = 0;
   for (const d of due) {
     const addRoles = (d.restore_roles || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -30,7 +30,7 @@ export async function processDueRestores(env: Env): Promise<{ processed: number 
       console.error('[restore] incomplete, will retry: item', d.item_id);
       continue;
     }
-    await markItemRestored(env.DB, d.item_id);
+    await markItemRestored(modDb(env), d.item_id);
     processed++;
   }
   if (processed > 0) console.log(`[restore] processed ${processed} unrole item(s)`);

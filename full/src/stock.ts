@@ -1,5 +1,20 @@
 /** 股票走势（仅所有者后台使用；价值单位 = 资历，可有小数） */
 import type { Env } from './types';
+import {
+TAX_DEFAULT,
+TAX_MAX_LIMIT,
+TAX_MAX_TIERS,
+normalizeTiers,
+parseTaxConfig,
+taxConfigJson,
+taxForRealized,
+taxRateAt,
+taxTiersText,
+type TaxConfig,
+type TaxTier,
+} from './accumulated-tax';
+export { TAX_DEFAULT, TAX_MAX_LIMIT, TAX_MAX_TIERS, normalizeTiers, parseTaxConfig, taxConfigJson, taxForRealized, taxRateAt, taxTiersText };
+export type { TaxConfig, TaxTier };
 
 /** 地平线（基准价值） */
 export const STOCK_BASE = 10;
@@ -653,16 +668,16 @@ export async function getSymbolName(db: D1Database, guildId: string, symbol: str
 /** 某标的的当前价（最新走势点） */
 export async function getSymbolPrice(env: Env, guildId: string, symbol: string): Promise<number> {
   const base = await getSymbolBase(env.DB, guildId, symbol);
-  const series = await getStockSeries(env.DB, guildId, symbol, base);
+  const series = await getStockSeries(env.DB, guildId, symbol, base, 1);
   const last = series[series.length - 1];
   return Number(last?.value ?? base);
 }
 
 /** 某标的的当前序号（走势点序号，用于观望结算计时） */
 export async function getSymbolSeq(env: Env, guildId: string, symbol: string): Promise<number> {
-  const base = await getSymbolBase(env.DB, guildId, symbol);
-  const series = await getStockSeries(env.DB, guildId, symbol, base);
-  return Number(series[series.length - 1]?.seq ?? 0);
+  const row = await env.DB.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM stock_points WHERE guild_id=? AND symbol=?')
+    .bind(guildId,symbol).first<{seq:number}>();
+  return Number(row?.seq ?? 0);
 }
 
 /** 一次取回所有标的的最新价（单条 SQL，避免按标的逐个往返） */
@@ -888,99 +903,6 @@ export function computeExposureCap(absolute: number, ratioPercent: number, float
   if (float <= 0) return absCap;
   const ratioCap = Math.max(1, Math.ceil((float * ratioPercent) / 100));
   return absCap > 0 ? Math.min(absCap, ratioCap) : ratioCap;
-}
-
-// ---------------- 累计已实现盈利税（日 / 周两套梯度，档位数量任意） ----------------
-export interface TaxTier {
-  /** 起征档位：累计已实现净利润达到该值（≥）时，适用该档税率（字段名沿用旧名 upto） */
-  upto: number;
-  /** 落在该档时的税率（%） */
-  rate: number;
-}
-
-export interface TaxConfig {
-  day: TaxTier[];
-  week: TaxTier[];
-}
-
-export const TAX_DEFAULT: TaxConfig = { day: [], week: [] };
-export const TAX_MAX_TIERS = 12;
-export const TAX_MAX_LIMIT = 1000000000;
-
-/** 规范化：丢弃非法档位，按起征档位升序；税率沿用“达到该档位后按该档税率” */
-export function normalizeTiers(raw: unknown): TaxTier[] {
-  if (!Array.isArray(raw)) return [];
-  const out: TaxTier[] = [];
-  const seen = new Set<number>();
-  for (const item of raw.slice(0, TAX_MAX_TIERS)) {
-    const src = item as Record<string, unknown> | null;
-    if (!src || typeof src !== 'object') continue;
-    const upto = Number(src.upto);
-    const rate = Number(src.rate);
-    if (!Number.isInteger(upto) || upto < 1 || upto > TAX_MAX_LIMIT) continue;
-    if (!Number.isInteger(rate) || rate < 0 || rate > 100) continue;
-    if (seen.has(upto)) continue;
-    seen.add(upto);
-    out.push({ upto, rate });
-  }
-  return out.sort((a, b) => a.upto - b.upto);
-}
-
-export function parseTaxConfig(raw: unknown): TaxConfig {
-  if (!raw) return TAX_DEFAULT;
-  let obj: unknown = raw;
-  if (typeof raw === 'string') {
-    const text = raw.trim();
-    if (!text) return TAX_DEFAULT;
-    try {
-      obj = JSON.parse(text);
-    } catch {
-      return TAX_DEFAULT;
-    }
-  }
-  if (!obj || typeof obj !== 'object') return TAX_DEFAULT;
-  const src = obj as Record<string, unknown>;
-  return { day: normalizeTiers(src.day), week: normalizeTiers(src.week) };
-}
-
-export function taxConfigJson(cfg: TaxConfig): string {
-  const clean = { day: normalizeTiers(cfg.day), week: normalizeTiers(cfg.week) };
-  if (!clean.day.length && !clean.week.length) return '';
-  return JSON.stringify(clean);
-}
-
-/** 累计利润达到哪一档（累计 ≥ 档位值），取满足条件的最高档税率（%）；未达最低档/空梯度 = 0% */
-export function taxRateAt(cumulative: number, tiers: TaxTier[]): number {
-  if (!tiers.length) return 0;
-  const cum = Number.isFinite(cumulative) ? cumulative : 0;
-  let rate = 0;
-  for (const t of tiers) {
-    if (t.upto > 0 && cum >= t.upto) rate = t.rate;
-  }
-  return rate;
-}
-
-/** 税额 = 本次净利润 × max(日档税率, 周档税率)，亏损/免税时为 0
- *
- * 注意 profit 传的是**扣掉手续费之后的净利润**（价差利润 − 手续费），手续费可抵税：
- * 「赚 10 但交了 11 手续费」的单子净利润为 −1，不征税，并会拉低后续累计档位。
- */
-export function taxForRealized(profit: number, cumDay: number, cumWeek: number, cfg: TaxConfig): { rate: number; tax: number } {
-  if (!Number.isFinite(profit) || profit <= 0) return { rate: 0, tax: 0 };
-  const rate = Math.max(taxRateAt(cumDay, cfg.day), taxRateAt(cumWeek, cfg.week));
-  if (rate <= 0) return { rate: 0, tax: 0 };
-  const tax = Math.min(Math.round((profit * rate) / 100), Math.round(profit));
-  return { rate, tax };
-}
-
-/** 日 / 周梯度的人话描述（攻略与审计用） */
-export function taxTiersText(tiers: TaxTier[]): string {
-  if (!tiers.length) return '未启用';
-  const parts: string[] = [];
-  for (const t of tiers) {
-    if (t.upto > 0) parts.push(`累计达到 ${t.upto} 收 ${t.rate}%`);
-  }
-  return parts.length ? `未达最低档不征税；${parts.join('、')}` : '未启用';
 }
 
 export async function getTaxConfig(db: D1Database, guildId: string): Promise<TaxConfig> {

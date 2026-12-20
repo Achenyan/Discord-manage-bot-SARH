@@ -2,6 +2,8 @@
 import { json } from './auth';
 import { discordApi } from './discord';
 import type { Env } from './types';
+import { FARM_CROP_NAMES } from './farm/crop-registry';
+import { USE_PROP_CONTEXT_COMMAND } from './props-command';
 
 /** /处罚 指令定义 */
 export const PUNISH_COMMAND = {
@@ -269,8 +271,20 @@ export const FARM_RELAND_COMMAND = {
 /** /离线模式 指令定义（开关离线模式；关闭时一次性结算收益） */
 export const FARM_OFFLINE_COMMAND = {
   name: '离线模式',
-  description: '开启或关闭 FS农场离线模式（开启期间作物暂停生长，关闭时结算离线收益）',
-  options: [],
+  description: '查看/开启/关闭 FS农场离线模式（不选操作时按原逻辑自动切换）',
+  options: [
+    {
+      type: 3,
+      name: '操作',
+      description: '可选：查看状态、开启或关闭；不选则按原逻辑自动切换',
+      required: false,
+      choices: [
+        { name: '查看', value: '查看' },
+        { name: '开启', value: '开启' },
+        { name: '关闭', value: '关闭' },
+      ],
+    },
+  ],
 };
 
 /** /拜访土地 指令定义（多人交互：拜访已认领土地的服务器成员，帮其作物浇水/除草/施肥） */
@@ -279,6 +293,16 @@ export const VISIT_FARM_COMMAND = {
   description: '拜访已认领土地的服务器成员，并帮其作物浇水、除草或施肥',
   options: [
     { type: 6, name: '对象', description: '要拜访的服务器成员', required: true },
+    { type: 5, name: '用偷菜券', description: '使用1张偷菜券：本次拜访获得3次偷菜额度；不选则只有照料额度、无偷菜次数', required: false },
+  ],
+};
+
+/** /拜访历史 指令定义（最近30天历史留言与偷菜者分页；可选复仇拜访） */
+export const FARM_VISIT_HISTORY_COMMAND = {
+  name: '拜访历史',
+  description: '查看最近30天拜访历史；可选择偷菜者发起复仇拜访',
+  options: [
+    { type: 6, name: '复仇拜访', description: '可选：对最近30天偷过你菜的玩家发起复仇拜访', required: false },
   ],
 };
 
@@ -300,7 +324,7 @@ export const FARM_SHOP_COMMAND = {
     {
       type: 3,
       name: '类型',
-      description: '粮食回收：主粮/水果/蔬菜；种子：小麦/西瓜/番茄/白菜',
+      description: `粮食回收：主粮/水果/蔬菜/展品/生产制品；种子：${FARM_CROP_NAMES.join('/')}`,
       required: false,
       autocomplete: true,
     },
@@ -316,11 +340,42 @@ export const FARM_SHOP_COMMAND = {
 /** /农民之友 指令定义（FS农场种植知识，主题色分页 embed） */
 export const FARMER_FRIEND_COMMAND = {
   name: '农民之友',
-  description: '查看 FS农场知识（种地基础 / 天气 / 作物介绍 / 多人系统）',
+  description: '查看 FS农场知识（种地/天气/作物/多人/科技树/作坊/长期作物/特殊事件/离线）',
   options: [],
 };
 
-/** 统一的指令注册清单（Guild 级全量 PUT 使用；勿在此清单外单独注册，否则会被全量覆盖） */
+/** /科技树 指令定义（查看8棵树/节点与进度，按钮二次确认解锁） */
+export const FARM_TECH_TREE_COMMAND = {
+  name: '科技树',
+  description: '查看八棵科技树、节点效果与解锁进度，支持二次确认解锁',
+  options: [
+    {
+      type: 3,
+      name: '科技树',
+      description: '可选：直接打开指定科技树，不选显示全部概览',
+      required: false,
+      choices: [
+        { name: '小麦', value: 'wheat' },
+        { name: '西瓜', value: 'watermelon' },
+        { name: '番茄', value: 'tomato' },
+        { name: '大白菜', value: 'cabbage' },
+        { name: '葡萄', value: 'grape' },
+        { name: '柠檬', value: 'lemon' },
+        { name: '肥料', value: 'fertilizer' },
+        { name: '小偷', value: 'thief' },
+      ],
+    },
+  ],
+};
+
+/** /农场作坊 指令定义（全按钮面板：解锁、雇工、选原料、加工、领取、取消） */
+export const FARM_WORKSHOP_COMMAND = {
+  name: '农场作坊',
+  description: '打开农场作坊：解锁工作站、雇工、选择原料并加工、领取产物、取消任务',
+  options: [],
+};
+
+/** 统一的指令注册清单（Guild 级全量 PUT 使用；含斜杠命令与右键 USER 命令，勿在此清单外单独注册） */
 export const BOT_COMMANDS = [
   PUNISH_COMMAND,
   APPEAL_COMMAND,
@@ -335,6 +390,7 @@ export const BOT_COMMANDS = [
   NEWS_HISTORY_COMMAND,
   MY_HOLDINGS_COMMAND,
   MY_PROPS_COMMAND,
+  USE_PROP_CONTEXT_COMMAND,
   CLOSE_STOCK_COMMAND,
   STOCK_COMMAND,
   STOCK_BUY_COMMAND,
@@ -346,8 +402,11 @@ export const BOT_COMMANDS = [
   FARM_RELAND_COMMAND,
   FARM_OFFLINE_COMMAND,
   VISIT_FARM_COMMAND,
+  FARM_VISIT_HISTORY_COMMAND,
   FARM_SHOP_COMMAND,
   FARMER_FRIEND_COMMAND,
+  FARM_TECH_TREE_COMMAND,
+  FARM_WORKSHOP_COMMAND,
   COMMAND_HELP_COMMAND,
 ];
 

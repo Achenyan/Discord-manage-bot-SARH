@@ -10,19 +10,7 @@
 import { json, jsonError } from '../auth';
 import { getStockSeries, listSectors, STOCK_BASE, MAIN_SYMBOL, MAIN_NAME } from '../stock';
 import type { Env } from '../types';
-
-async function hmacHex(secret: string, message: string): Promise<string> {
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(message));
-  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
+import { hmacHex, safeEqual } from './signature';
 
 export async function handleSectorMap(request: Request, env: Env): Promise<Response> {
   const secret = env.HEAT_WEBHOOK_SECRET;

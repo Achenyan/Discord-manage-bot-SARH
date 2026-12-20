@@ -3,6 +3,7 @@ import { getSession, json, jsonError } from '../auth';
 import { addAudit } from '../db';
 import { getModeratorPerms } from '../seniority';
 import { listProps, saveProp, deleteProp, addUserProp, getPropById } from '../props';
+import { isUsablePropEffectType, listPropEffectTypes } from '../prop-effect-types';
 import type { Env } from '../types';
 
 async function requirePropPerm(request: Request, env: Env, perm: string) {
@@ -20,7 +21,7 @@ export async function handlePropList(request: Request, env: Env): Promise<Respon
   const g = await requirePropPerm(request, env, 'shop');
   if (!g.ok) return g.res;
   if (!g.gid) return jsonError(400, '未配置 GUILD_ID');
-  return json({ ok: true, items: await listProps(env.DB, g.gid) });
+  return json({ ok: true, items: await listProps(env.DB, g.gid), effect_types: listPropEffectTypes() });
 }
 
 /** POST /api/props —— 新建 / 保存道具定义 */
@@ -38,11 +39,10 @@ export async function handlePropSave(request: Request, env: Env): Promise<Respon
   const emoji = String(b.emoji ?? '').trim();
   const effect = String(b.effect ?? '').trim();
   const effectTypeRaw = String(b.effect_type ?? '').trim().toUpperCase();
-  const VALID_EFFECT_TYPES = ['GPTIFY', 'CLAUDE', 'DEEPSEEK', 'DOUBAO', 'BADTITLE', 'MILKTITLE', 'CATGIRL', 'PHANTOM'];
-  const effectType = VALID_EFFECT_TYPES.includes(effectTypeRaw) ? effectTypeRaw : '';
+  const effectType = isUsablePropEffectType(effectTypeRaw) ? effectTypeRaw : '';
   const id = b.id === undefined || b.id === null || b.id === '' ? null : Number(b.id);
   if (!name || name.length > 100) return jsonError(400, '道具名称必填且不超过 100 字（可含 <:名字:ID> 自定义表情）');
-  if (effectTypeRaw && !VALID_EFFECT_TYPES.includes(effectTypeRaw)) return jsonError(400, '效果类型无效');
+  if (effectTypeRaw && !isUsablePropEffectType(effectTypeRaw)) return jsonError(400, '效果类型无效');
   if (emoji.length > 100) return jsonError(400, '表情文本过长');
   if (effect.length > 300) return jsonError(400, '效果说明不超过 300 字');
   if (id !== null && (!Number.isInteger(id) || id <= 0)) return jsonError(400, '道具 ID 无效');
@@ -53,7 +53,7 @@ export async function handlePropSave(request: Request, env: Env): Promise<Respon
     action: 'PROP_SAVE',
     detail: `${id ? '修改' : '新增'}道具 #${savedId}「${name}」表情=${emoji || '空'} 状态=${b.enabled === 0 ? '停用' : '启用'}`,
   });
-  return json({ ok: true, id: savedId, items: await listProps(env.DB, g.gid) });
+  return json({ ok: true, id: savedId, items: await listProps(env.DB, g.gid), effect_types: listPropEffectTypes() });
 }
 
 /** DELETE /api/props/:id —— 删除道具定义（连同所有用户的持有记录） */
@@ -71,7 +71,7 @@ export async function handlePropDelete(request: Request, env: Env, id: number): 
     action: 'PROP_DELETE',
     detail: `删除道具 #${id}「${prop.name}」（连同持有记录）`,
   });
-  return json({ ok: true, items: await listProps(env.DB, g.gid) });
+  return json({ ok: true, items: await listProps(env.DB, g.gid), effect_types: listPropEffectTypes() });
 }
 
 /** POST /api/props/give —— 给某用户发放道具 */

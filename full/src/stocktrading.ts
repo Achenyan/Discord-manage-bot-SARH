@@ -1,26 +1,28 @@
 /** 资历证券交易：建仓 / 结算（做多）；保证金空头做空。支持大盘与板块股（按 symbol 隔离） */
 import type { Env } from './types';
-import { getActiveVip, consumeVipUses } from './vip';
+import { getActiveVip } from './vip';
+import { accountDelta, commitRequired, rejectIf, requireChange } from './settlement';
+import { commitTrade, tradeConflict, realizedTotalsSql } from './stock-settlement';
 import {
-  FS_SYMBOL,
-  getFeePercent,
-  getFeeThreshold,
-  getSymbolFeeConfig,
-  feeFor,
-  minQuantityForOneUnit,
-  getShortConfig,
-  getSymbolPrice,
-  getMainRoundQtyLimit,
-  getExposureConfig,
-  getSymbolFloat,
-  computeExposureCap,
-  getTaxConfig,
-  taxForRealized,
-  STOCK_BASE,
-  MAIN_SYMBOL,
-  MAIN_NAME,
+FS_SYMBOL,
+getFeePercent,
+getFeeThreshold,
+getSymbolFeeConfig,
+feeFor,
+minQuantityForOneUnit,
+getShortConfig,
+getSymbolPrice,
+getMainRoundQtyLimit,
+getExposureConfig,
+getSymbolFloat,
+computeExposureCap,
+getTaxConfig,
+taxForRealized,
+STOCK_BASE,
+MAIN_SYMBOL,
+MAIN_NAME,
 } from './stock';
-import { debitBatched, refundBatched, getBalance } from './seniority';
+import { getBalance } from './seniority';
 import { roundAmount, roundAmountAtLeastOne } from './money';
 
 export interface TradeResult {
@@ -96,16 +98,7 @@ export async function checkRoundQuota(env: Env, guildId: string, userId: string,
   return { ok: true, message: '', seq, limit, used };
 }
 
-async function addRoundQuota(env: Env, guildId: string, userId: string, symbol: string, quantity: number): Promise<void> {
-  const { seq, limit } = await readRoundQuota(env, guildId, userId, symbol);
-  if (limit <= 0) return;
-  await env.DB.prepare(
-    'INSERT INTO stock_trade_quota (guild_id, user_id, symbol, seq, used) VALUES (?, ?, ?, ?, ?)' +
-      " ON CONFLICT(guild_id, user_id, symbol, seq) DO UPDATE SET used = used + excluded.used, updated_at = datetime('now')",
-  )
-    .bind(guildId, userId, symbol, seq, quantity)
-    .run();
-}
+
 
 /** 单账户敞口上限（张）：绝对上限与「占流通比例」上限取小；0 = 不限制 */
 export async function exposureCapFor(env: Env, guildId: string, symbol: string): Promise<number> {
@@ -186,11 +179,7 @@ export async function checkShortExposure(env: Env, guildId: string, userId: stri
 /** 当日 / 本周累计已实现盈利（资历，含亏损为负） */
 async function realizedCumulative(env: Env, guildId: string, userId: string): Promise<{ day: number; week: number }> {
   const row = await env.DB
-    .prepare(
-      "SELECT COALESCE(SUM(CASE WHEN date(created_at, '+8 hours') = date('now', '+8 hours') THEN profit ELSE 0 END), 0) AS day," +
-        " COALESCE(SUM(CASE WHEN date(created_at, '+8 hours', 'weekday 0', '-6 days') = date('now', '+8 hours', 'weekday 0', '-6 days') THEN profit ELSE 0 END), 0) AS week" +
-        ' FROM stock_realized WHERE guild_id = ? AND user_id = ?'
-    )
+    .prepare(realizedTotalsSql)
     .bind(guildId, userId)
     .first<{ day: number; week: number }>();
   return { day: Number(row?.day ?? 0), week: Number(row?.week ?? 0) };
@@ -257,25 +246,30 @@ async function settleRealizedTax(
   price: number,
   profit: number,
   taxCut = 0,
-): Promise<{ tax: number; rate: number; vipUsed: boolean }> {
+): Promise<{ tax: number; rate: number; vipUsed: boolean; taxStatements: D1PreparedStatement[] }> {
   const cfg = await getTaxConfig(env.DB, guildId);
   const cum = await realizedCumulative(env, guildId, userId);
-  const base = taxForRealized(profit, cum.day + profit, cum.week + profit, cfg);
+  const base = taxForRealized(profit, cum.day, cum.week, cfg);
   let rate = base.rate;
   let tax = base.tax;
   let vipUsed = false;
   if (tax > 0 && taxCut > 0) {
-    // VIP 卡：税率按百分点直减，重算税额
-    const newRate = Math.max(0, Math.round((rate - taxCut) * 100) / 100);
-    const newTax = newRate <= 0 ? 0 : Math.min(Math.round((profit * newRate) / 100), Math.round(profit));
-    if (newRate < rate && newTax < tax) vipUsed = true;
-    rate = newRate;
-    tax = newTax;
+    // VIP 卡：每个分段的边际税率按百分点直减，再按相同分段规则重算税额；只有实际少交税才消耗次数。
+    const discounted = taxForRealized(profit, cum.day, cum.week, cfg, taxCut);
+    if (discounted.tax < tax) {
+      vipUsed = true;
+      rate = discounted.rate;
+      tax = discounted.tax;
+    }
   }
-  await env.DB.prepare('INSERT INTO stock_realized (guild_id, user_id, symbol, quantity, price, profit, tax) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .bind(guildId, userId, symbol, quantity, price, Math.round(profit * 100) / 100, tax)
-    .run();
-  return { tax, rate, vipUsed };
+  const taxStatements = [
+    rejectIf(env.DB, `NOT EXISTS (SELECT 1 FROM (${realizedTotalsSql}) WHERE day=? AND week=?)`)
+      .bind(guildId, userId, cum.day, cum.week),
+    env.DB.prepare('INSERT INTO stock_realized (guild_id,user_id,symbol,quantity,price,profit,tax) VALUES (?,?,?,?,?,?,?)')
+      .bind(guildId,userId,symbol,quantity,price,Math.round(profit*100)/100,tax),
+    requireChange(env.DB),
+  ];
+  return { tax, rate, vipUsed, taxStatements };
 }
 
 export async function getHoldings(env: Env, guildId: string, userId: string, symbol = MAIN_SYMBOL): Promise<number> {
@@ -325,9 +319,9 @@ async function loadTradeTarget(env: Env, guildId: string, symbol: string): Promi
 export async function buySecurities(env: Env, guildId: string, userId: string, quantity: number, symbol = MAIN_SYMBOL): Promise<TradeResult> {
   if (!Number.isInteger(quantity) || quantity < 1) return { ok: false, message: '建仓数量须为正整数' };
   if (quantity > 1000000) return { ok: false, message: '建仓数量过大' };
-  const { name: stockName, price } = await loadTradeTarget(env, guildId, symbol);
   const quota = await checkRoundQuota(env, guildId, userId, symbol, quantity);
   if (!quota.ok) return { ok: false, message: quota.message, symbol, quantity };
+  const { name: stockName, price } = await loadTradeTarget(env, guildId, symbol);
   const exposure = await checkLongExposure(env, guildId, userId, symbol, quantity);
   if (!exposure.ok) return { ok: false, message: exposure.message, symbol, stockName, price, quantity, holdings: exposure.hold };
   // 交易额至少要 1 资历，否则不允许下单（股价 0.1 时至少 10 股）
@@ -337,11 +331,27 @@ export async function buySecurities(env: Env, guildId: string, userId: string, q
   }
   const costOf = (q: number) => roundAmountAtLeastOne(q * price);
   const cost = costOf(quantity);
-  const d = await debitBatched(env.DB, guildId, userId, cost, `股票建仓 ${stockName} ${quantity} 证券 @ ${price}`, 'STOCK_BUY', null);
-  if (!d.ok) {
-    const bal = d.balance;
-    let affordable = 0;
-    while (costOf(affordable + 1) <= bal && affordable < quantity) affordable += 1;
+  const d = await commitTrade(env.DB,guildId,userId,symbol,quantity,quota,[],[
+    ...accountDelta(env.DB,guildId,userId,-cost,`股票建仓 ${stockName} ${quantity} 证券 @ ${price}`, 'STOCK_BUY', null),
+    env.DB.prepare(
+      "INSERT INTO stock_holdings (guild_id, user_id, symbol, quantity, avg_cost, updated_at) VALUES (?, ?, ?, ?, ?, datetime('now'))" +
+        ' ON CONFLICT(guild_id, user_id, symbol) DO UPDATE SET' +
+        ' avg_cost = ((stock_holdings.avg_cost * stock_holdings.quantity) + (? * ?)) / (stock_holdings.quantity + excluded.quantity),' +
+      " quantity = stock_holdings.quantity + excluded.quantity, updated_at = datetime('now')" +
+      " WHERE ? <= 0 OR stock_holdings.quantity + excluded.quantity <= ?"
+    ).bind(guildId,userId,symbol,quantity,price,price,quantity,exposure.cap,exposure.cap),
+    requireChange(env.DB),
+    env.DB.prepare('SELECT quantity FROM stock_holdings WHERE guild_id = ? AND user_id = ? AND symbol = ?').bind(guildId, userId, symbol),
+  ]);
+  if (!d) {
+    const bal = await getBalance(env.DB,guildId,userId);
+    if (bal >= cost) return tradeConflict;
+    let affordable = 0, high = quantity;
+    while (affordable < high) {
+      const mid = Math.ceil((affordable + high)/2);
+      if (costOf(mid) <= bal) affordable = mid;
+      else high = mid - 1;
+    }
     return {
       ok: false,
       message: `资历不足：建仓 ${quantity} ${stockName} 需 ${cost} 资历（现价 ${price}），你当前 ${bal} 资历${affordable > 0 ? `，最多可建仓 ${affordable} 证券` : ''}`,
@@ -351,18 +361,7 @@ export async function buySecurities(env: Env, guildId: string, userId: string, q
       balance: bal,
     };
   }
-  // 成本价按精确成交额加权（用于之后计算已实现盈利与累计税）
-  const [, holdRes] = await env.DB.batch([
-    env.DB.prepare(
-      "INSERT INTO stock_holdings (guild_id, user_id, symbol, quantity, avg_cost, updated_at) VALUES (?, ?, ?, ?, ?, datetime('now'))" +
-        ' ON CONFLICT(guild_id, user_id, symbol) DO UPDATE SET' +
-        ' avg_cost = ((stock_holdings.avg_cost * stock_holdings.quantity) + (? * ?)) / (stock_holdings.quantity + excluded.quantity),' +
-        ' quantity = stock_holdings.quantity + excluded.quantity, updated_at = datetime(\'now\')'
-    ).bind(guildId, userId, symbol, quantity, price, price, quantity),
-    env.DB.prepare('SELECT quantity FROM stock_holdings WHERE guild_id = ? AND user_id = ? AND symbol = ?').bind(guildId, userId, symbol),
-  ]);
-  const holdings = Number(((holdRes.results ?? [])[0] as { quantity: number } | undefined)?.quantity ?? 0);
-  await addRoundQuota(env, guildId, userId, symbol, quantity);
+  const holdings = Number(d.position?.quantity ?? 0);
   const capNote = exposure.cap > 0 ? `（敞口上限 ${exposure.cap} 张）` : '';
   return { ok: true, message: `建仓成功：买入 ${quantity} ${stockName}，花费 ${cost} 资历（现价 ${price}，买入不收手续费）${capNote}`, symbol, stockName, price, quantity, amount: cost, base: cost, balance: d.balance, holdings };
 }
@@ -399,16 +398,24 @@ export async function sellSecurities(env: Env, guildId: string, userId: string, 
   const avgCost = Number(costRow?.avg_cost ?? 0);
   const grossProfit = avgCost > 0 ? (price - avgCost) * quantity : 0;
   const taxableProfit = grossProfit - rawFee;
-  const { tax, rate: taxRate, vipUsed: vipTaxUsed } = await settleRealizedTax(env, guildId, userId, symbol, quantity, price, taxableProfit, vip.taxCut);
+  const { taxStatements, tax, rate: taxRate, vipUsed: vipTaxUsed } = await settleRealizedTax(env, guildId, userId, symbol, quantity, price, taxableProfit, vip.taxCut);
   const net = Math.max(0, roundAmount(rawBase - rawFee - tax));
-  await env.DB.prepare("UPDATE stock_holdings SET quantity = quantity - ?, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND symbol = ?").bind(quantity, guildId, userId, symbol).run();
+
   const reason = `股票结算 ${stockName} ${quantity} 证券 @ ${price}（手续费 ${roundAmount(rawFee)}${tax > 0 ? `，盈利税 ${tax}（${taxRate}%）` : ''}）`;
-  const bal = await refundBatched(env.DB, guildId, userId, net, reason, 'STOCK_SELL', null);
+  const result = await commitTrade(env.DB,guildId,userId,symbol,quantity,quota,
+    [vipFeeUsed ? vip.feeCardId : null, vipTaxUsed ? vip.taxCardId : null],[
+      env.DB.prepare(`UPDATE stock_holdings SET quantity=quantity-?,updated_at=datetime('now')
+        WHERE guild_id=? AND user_id=? AND symbol=? AND quantity=? AND quantity>=? AND COALESCE(avg_cost,0)=?`)
+        .bind(quantity,guildId,userId,symbol,have,quantity,avgCost), requireChange(env.DB),
+      ...taxStatements,
+      ...(net > 0 ? accountDelta(env.DB,guildId,userId,net,reason,'STOCK_SELL') : []),
+    ]);
+  if (!result) return tradeConflict;
+  const bal = result.balance;
   const holdings = have - quantity;
   const base = rawBase;
   const fee = rawFee;
-  await addRoundQuota(env, guildId, userId, symbol, quantity);
-  await consumeVipUses(env.DB, guildId, userId, [vipFeeUsed ? vip.feeCardId : null, vipTaxUsed ? vip.taxCardId : null]);
+
   const taxText = tax > 0 ? ` - 盈利税 ${tax}（${taxRate}%，按扣费后净利润）= 实际到账 ${net} 资历` : `= 实际到账 ${net} 资历`;
   return {
     ok: true,
@@ -575,6 +582,8 @@ async function openShortPositions(env: Env, guildId: string, userId: string, sym
 export async function openShort(env: Env, guildId: string, userId: string, quantity: number, leverage: number, symbol = MAIN_SYMBOL): Promise<ShortResult> {
   if (!Number.isInteger(quantity) || quantity < 1) return { ok: false, message: '做空数量须为正整数' };
   if (quantity > 1000000) return { ok: false, message: '做空数量过大' };
+  const quota = await checkRoundQuota(env, guildId, userId, symbol, quantity);
+  if (!quota.ok) return { ok: false, message: quota.message, symbol, quantity };
   const [trade, cfg0, feeCfg] = await Promise.all([
     loadTradeTarget(env, guildId, symbol),
     getShortConfig(env.DB, guildId),
@@ -582,8 +591,7 @@ export async function openShort(env: Env, guildId: string, userId: string, quant
   ]);
   const feePercent = feeCfg.percent;
   const feeThreshold = feeCfg.threshold;
-  const quota = await checkRoundQuota(env, guildId, userId, symbol, quantity);
-  if (!quota.ok) return { ok: false, message: quota.message, symbol, quantity };
+
   const shortCap = await checkShortExposure(env, guildId, userId, symbol, quantity, trade.price);
   if (!shortCap.ok) return { ok: false, message: shortCap.message, symbol, quantity };
   const stockName = trade.name;
@@ -602,25 +610,31 @@ export async function openShort(env: Env, guildId: string, userId: string, quant
   const vipFeeUsed = rawFee < rawFeeBefore;
   const cost = roundAmountAtLeastOne(margin + rawFee);
   const tradeFee = Math.max(0, cost - margin);
-  const d = await debitBatched(env.DB, guildId, userId, cost, `股票做空 ${stockName} ${quantity} 证券 @ ${price}（${lev}倍，保证金 ${margin} + 手续费 ${tradeFee}）`, 'STOCK_SHORT_OPEN', null);
-  if (!d.ok) {
+  const d = await commitTrade(env.DB,guildId,userId,symbol,quantity,quota,[vipFeeUsed ? vip.feeCardId : null],[
+    ...accountDelta(env.DB,guildId,userId,-cost,`股票做空 ${stockName} ${quantity} 证券 @ ${price}（${lev}倍，保证金 ${margin} + 手续费 ${tradeFee}）`, 'STOCK_SHORT_OPEN', null),
+    env.DB.prepare(`INSERT INTO stock_shorts (guild_id,user_id,symbol,quantity,open_price,margin_remaining,leverage,liq_price,status)
+      SELECT ?,?,?,?,?,?,?,?,'OPEN' WHERE (?<=0 OR
+        ((SELECT COALESCE(SUM(quantity),0) FROM stock_shorts WHERE guild_id=? AND user_id=? AND symbol=? AND status='OPEN')+?)*?<=?)
+      AND (? IS NULL OR EXISTS (SELECT 1 FROM stock_vip_cards WHERE guild_id=? AND user_id=? AND id=? AND status IN ('ACTIVE','USED')
+        AND (expires_at IS NULL OR expires_at>datetime('now'))))`)
+      .bind(guildId,userId,symbol,quantity,price,margin,lev,price+margin/(quantity*lev),
+        shortCap.cap,guildId,userId,symbol,quantity,price,shortCap.cap,shortCap.vipCardId ?? null,guildId,userId,shortCap.vipCardId ?? null),
+    requireChange(env.DB),
+    env.DB.prepare("SELECT COALESCE(SUM(quantity),0) AS quantity FROM stock_shorts WHERE guild_id = ? AND user_id = ? AND symbol = ? AND status = 'OPEN'").bind(guildId, userId, symbol),
+  ]);
+  if (!d) {
+    const balance = await getBalance(env.DB,guildId,userId);
+    if (balance >= cost) return tradeConflict;
     return {
       ok: false,
-      message: `资历不足：开空 ${quantity} ${stockName}（${lev} 倍杠杆）需保证金 ${margin} + 手续费 ${tradeFee} = ${cost} 资历（现价 ${price}），你当前 ${d.balance} 资历`,
+      message: `资历不足：开空 ${quantity} ${stockName}（${lev} 倍杠杆）需保证金 ${margin} + 手续费 ${tradeFee} = ${cost} 资历（现价 ${price}），你当前 ${balance} 资历`,
       symbol,
       stockName,
       price,
-      balance: d.balance,
+      balance: balance,
     };
   }
-  const [, shortRes] = await env.DB.batch([
-    env.DB.prepare("INSERT INTO stock_shorts (guild_id, user_id, symbol, quantity, open_price, margin_remaining, leverage, liq_price, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')").bind(guildId, userId, symbol, quantity, price, margin, lev, price + margin / (quantity * lev)),
-    env.DB.prepare("SELECT COALESCE(SUM(quantity),0) AS q FROM stock_shorts WHERE guild_id = ? AND user_id = ? AND symbol = ? AND status = 'OPEN'").bind(guildId, userId, symbol),
-  ]);
-  const shortQuantity = Number(((shortRes.results ?? [])[0] as { q: number } | undefined)?.q ?? 0);
-  await addRoundQuota(env, guildId, userId, symbol, quantity);
-  // 上限提升只看有效期，不消耗次数：这里只扣手续费减免用到的卡
-  await consumeVipUses(env.DB, guildId, userId, [vipFeeUsed ? vip.feeCardId : null]);
+  const shortQuantity = Number(d.position?.quantity ?? 0);
   return { ok: true, message: 'ok', symbol, stockName, price, quantity, margin, fee: tradeFee, balance: d.balance, shortQuantity, leverage: lev };
 }
 
@@ -660,13 +674,13 @@ export async function closeShort(env: Env, guildId: string, userId: string, quan
     const newQty = p.quantity - take;
     const newMargin = p.margin_remaining - release;
     if (newQty <= 0) {
-      stmts.push(env.DB.prepare("UPDATE stock_shorts SET quantity = 0, margin_remaining = 0, status = 'CLOSED', closed_at = datetime('now') WHERE id = ?").bind(p.id));
+      stmts.push(env.DB.prepare("UPDATE stock_shorts SET quantity = 0, margin_remaining = 0, status = 'CLOSED', closed_at = datetime('now') WHERE id=? AND status='OPEN' AND quantity=? AND margin_remaining=?").bind(p.id,p.quantity,p.margin_remaining),requireChange(env.DB));
     } else {
-      stmts.push(env.DB.prepare('UPDATE stock_shorts SET quantity = ?, margin_remaining = ? WHERE id = ?').bind(newQty, newMargin, p.id));
+      stmts.push(env.DB.prepare("UPDATE stock_shorts SET quantity=?,margin_remaining=? WHERE id=? AND status='OPEN' AND quantity=? AND margin_remaining=?").bind(newQty,newMargin,p.id,p.quantity,p.margin_remaining),requireChange(env.DB));
     }
     remain -= take;
   }
-  await env.DB.batch(stmts);
+
 
   // 手续费统一按全局比例收取（不再按平仓数量分档，全部平仓同样收），退还金额只取整一次
   const tradeAmount = quantity * price;
@@ -678,16 +692,22 @@ export async function closeShort(env: Env, guildId: string, userId: string, quan
   const vipFeeUsed = fee < feeBefore;
   // 税基 = 平仓盈亏 − 手续费（手续费可抵税），按日 / 周累计分档征税
   const taxablePnl = pnlSum - fee;
-  const { tax, rate: taxRate, vipUsed: vipTaxUsed } = await settleRealizedTax(env, guildId, userId, symbol, quantity, price, taxablePnl, vip.taxCut);
+  const { taxStatements, tax, rate: taxRate, vipUsed: vipTaxUsed } = await settleRealizedTax(env, guildId, userId, symbol, quantity, price, taxablePnl, vip.taxCut);
 
   const rawOut = marginRelease + pnlSum - fee - tax;
   const liquidated = rawOut < 0;
   const out = Math.max(0, roundAmount(rawOut));
   const reason = `股票平仓 ${stockName} ${quantity} 证券 @ ${price}（盈亏 ${roundAmount(pnlSum)}，手续费 ${roundAmount(fee)}${tax > 0 ? `，盈利税 ${tax}（${taxRate}%）` : ''}）`;
-  const bal = out > 0 ? await refundBatched(env.DB, guildId, userId, out, reason, 'STOCK_SHORT_CLOSE', null) : await getBalance(env.DB, guildId, userId);
+  const result = await commitTrade(env.DB,guildId,userId,symbol,quantity,quota,
+    [vipFeeUsed ? vip.feeCardId : null, vipTaxUsed ? vip.taxCardId : null],[
+      ...stmts,
+      ...taxStatements,
+      ...(out > 0 ? accountDelta(env.DB,guildId,userId,out,reason,'STOCK_SHORT_CLOSE') : []),
+    ]);
+  if (!result) return tradeConflict;
+  const bal = result.balance;
   const shortQuantity = Math.max(0, totalOpen - quantity);
-  await addRoundQuota(env, guildId, userId, symbol, quantity);
-  await consumeVipUses(env.DB, guildId, userId, [vipFeeUsed ? vip.feeCardId : null, vipTaxUsed ? vip.taxCardId : null]);
+
   return {
     ok: true,
     message: 'ok',
@@ -727,7 +747,7 @@ export async function forceLiquidateShorts(
   let n = 0;
   const users: string[] = [];
   const agg = new Map<string, { user_id: string; symbol: string; margin: number; quantity: number }>();
-  const lossStmts: D1PreparedStatement[] = [];
+
   for (const symbol of symbolList) {
     const price = await getSymbolPrice(env, guildId, symbol);
     const rows = await env.DB
@@ -742,18 +762,13 @@ export async function forceLiquidateShorts(
         ? Number(r.liq_price)
         : Number(r.open_price) + Number(r.margin_remaining) / (qty * lev);
       if (price >= liq) {
-        await env.DB.prepare("UPDATE stock_shorts SET quantity = 0, margin_remaining = 0, status = 'CLOSED', closed_at = datetime('now') WHERE id = ?").bind(r.id).run();
-        // 爆仓的亏损也记入已实现流水：负值会在累计档位里抵消此前的盈利
-        lossStmts.push(
-          env.DB.prepare('INSERT INTO stock_realized (guild_id, user_id, symbol, quantity, price, profit, tax) VALUES (?, ?, ?, ?, ?, ?, 0)').bind(
-            guildId,
-            r.user_id,
-            symbol,
-            Number(r.quantity),
-            price,
-            -Math.abs(Number(r.margin_remaining))
-          )
-        );
+        const closed = await commitRequired(env.DB, [
+          env.DB.prepare(`UPDATE stock_shorts SET quantity=0,margin_remaining=0,status='CLOSED',closed_at=datetime('now')
+            WHERE id=? AND status='OPEN' AND quantity=? AND margin_remaining=?`).bind(r.id,r.quantity,r.margin_remaining),
+          env.DB.prepare(`INSERT INTO stock_realized (guild_id,user_id,symbol,quantity,price,profit,tax)
+            VALUES (?,?,?,?,?,?,0)`).bind(guildId,r.user_id,symbol,r.quantity,price,-Math.abs(Number(r.margin_remaining))),
+        ]);
+        if (!closed) continue;
         n++;
         if (!users.includes(r.user_id)) users.push(r.user_id);
         const key = `${r.user_id}|${symbol}`;
@@ -764,6 +779,6 @@ export async function forceLiquidateShorts(
       }
     }
   }
-  if (lossStmts.length) await env.DB.batch(lossStmts).catch(() => null);
+
   return { liquidated: n, users, margins: [...agg.values()] };
 }

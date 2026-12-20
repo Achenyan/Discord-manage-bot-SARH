@@ -1,6 +1,6 @@
 /** 处罚记录 API：新增 / 列表 / 结束 / 撤销 / 删除（管理员） */
 import { getSession, json, jsonError } from '../auth';
-import { addAudit, deletePunishment, endPunishment, getBotConfig, getPunishment, insertPunishment, listPunishments, recordUnroleRestorePlan, revokePunishment, upsertUser } from '../db';
+import { addAudit, deletePunishment, endPunishment, getBotConfig, getPunishment, insertPunishment, listPunishments, modDb, recordUnroleRestorePlan, revokePunishment, upsertUser } from '../db';
 import { durationText, itemsText, typeLabel } from '../labels';
 import { PUNISHMENT_TYPES } from '../types';
 import type { Env, Moderator, Punishment, PunishmentItem } from '../types';
@@ -123,7 +123,7 @@ async function applyUnroleActions(env: Env, p: Punishment, mod: Moderator): Prom
     }
   }
   // 记录实际移除/添加结果，供到期/结束/撤销后自动恢复
-  await recordUnroleRestorePlan(env.DB, p.id, removedRoles, addedRole);
+  await recordUnroleRestorePlan(modDb(env), p.id, removedRoles, addedRole);
   await addAudit(env.DB, {
     actor_id: mod.discord_id,
     actor_name: mod.username,
@@ -165,14 +165,18 @@ export async function handleList(request: Request, env: Env): Promise<Response> 
   if (!s.ok) return jsonError(s.reason === 'unauthorized' ? 403 : 401, s.reason === 'unauthorized' ? '无管理权限' : '未登录');
 
   const url = new URL(request.url);
-  const { items, total } = await listPunishments(env.DB, {
-    type: url.searchParams.get('type') ?? undefined,
-    status: url.searchParams.get('status') ?? undefined,
-    q: url.searchParams.get('q')?.trim() || undefined,
-    moderatorId: url.searchParams.get('moderatorId') ?? undefined,
-    page: Math.max(1, parseInt(url.searchParams.get('page') ?? '1', 10) || 1),
-    pageSize: Math.min(100, Math.max(1, parseInt(url.searchParams.get('pageSize') ?? '20', 10) || 20)),
-  });
+  const { items, total } = await listPunishments(
+    modDb(env),
+    {
+      type: url.searchParams.get('type') ?? undefined,
+      status: url.searchParams.get('status') ?? undefined,
+      q: url.searchParams.get('q')?.trim() || undefined,
+      moderatorId: url.searchParams.get('moderatorId') ?? undefined,
+      page: Math.max(1, parseInt(url.searchParams.get('page') ?? '1', 10) || 1),
+      pageSize: Math.min(100, Math.max(1, parseInt(url.searchParams.get('pageSize') ?? '20', 10) || 20)),
+    },
+    env.DB,
+  );
   return json({ items, total });
 }
 
@@ -200,14 +204,18 @@ export async function handleCreate(request: Request, env: Env): Promise<Response
   const v = validateItems(b.items);
   if (v.error) return jsonError(400, v.error);
 
-  const p = await insertPunishment(env.DB, {
-    user_id: userId,
-    user_name: userName,
-    reason,
-    moderator_id: mod.discord_id,
-    moderator_name: mod.username,
-    items: v.items!,
-  });
+  const p = await insertPunishment(
+    modDb(env),
+    {
+      user_id: userId,
+      user_name: userName,
+      reason,
+      moderator_id: mod.discord_id,
+      moderator_name: mod.username,
+      items: v.items!,
+    },
+    env.DB,
+  );
   await upsertUser(env.DB, { discord_id: userId, username: userName });
   await addAudit(env.DB, {
     actor_id: mod.discord_id,
@@ -227,10 +235,15 @@ export async function handleEnd(request: Request, env: Env, id: number): Promise
   if (!s.ok) return jsonError(s.reason === 'unauthorized' ? 403 : 401, s.reason === 'unauthorized' ? '无管理权限' : '未登录');
   const mod = s.moderator;
 
-  const p = await endPunishment(env.DB, id, {
-    moderator_id: mod.discord_id,
-    moderator_name: mod.username,
-  });
+  const p = await endPunishment(
+    modDb(env),
+    id,
+    {
+      moderator_id: mod.discord_id,
+      moderator_name: mod.username,
+    },
+    env.DB,
+  );
   if (!p) return jsonError(404, '记录不存在或已结束/已撤销');
 
   await addAudit(env.DB, {
@@ -259,11 +272,16 @@ export async function handleRevoke(request: Request, env: Env, id: number): Prom
   }
   if (!reason) return jsonError(400, '请填写撤销理由');
 
-  const p = await revokePunishment(env.DB, id, {
-    moderator_id: mod.discord_id,
-    moderator_name: mod.username,
-    reason,
-  });
+  const p = await revokePunishment(
+    modDb(env),
+    id,
+    {
+      moderator_id: mod.discord_id,
+      moderator_name: mod.username,
+      reason,
+    },
+    env.DB,
+  );
   if (!p) return jsonError(404, '记录不存在或已撤销');
 
   await addAudit(env.DB, {
@@ -284,14 +302,14 @@ export async function handleDelete(request: Request, env: Env, id: number): Prom
   if (s.moderator.role !== 'owner') return jsonError(403, '仅 owner 可删除记录');
   const mod = s.moderator;
 
-  const p = await getPunishment(env.DB, id);
+  const p = await getPunishment(modDb(env), id, env.DB);
   if (!p) return jsonError(404, '记录不存在');
   const pendingRestore = (p.items || []).some((i) => i.type === 'UNROLE' && !i.restored_at);
   if (p.status === 'ACTIVE' || pendingRestore) {
     return jsonError(409, '该处罚仍生效或身份组尚未恢复，无法删除（请先结束/撤销并等待恢复）');
   }
 
-  await deletePunishment(env.DB, id);
+  await deletePunishment(modDb(env), id);
   await addAudit(env.DB, {
     actor_id: mod.discord_id,
     actor_name: mod.username,

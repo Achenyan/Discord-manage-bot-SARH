@@ -1,6 +1,6 @@
 {
   "name": "discord-manage",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "Discord 服务器综合管理系统（Cloudflare Workers + D1）",
   "scripts": {
@@ -14,6 +14,9 @@
     "db:reset": "wrangler d1 execute discord-manage-db --file=reset.sql && wrangler d1 execute discord-manage-db --file=schema.sql",
     "db:reset:local": "wrangler d1 execute discord-manage-db --local --file=reset.sql && wrangler d1 execute discord-manage-db --local --file=schema.sql",
     "db:list": "wrangler d1 list"
+  },
+  "dependencies": {
+    "opencc-js": "^1.4.2"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260816.1",

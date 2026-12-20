@@ -1,6 +1,7 @@
 /** FS农场 · 金巨大化展品：雕像定义、仓库、农场展示配置与展示图 */
 import type { Env } from './types';
-import { getGigantamaxDefByKey, listGigantamaxStatues } from './farm-gigantamax';
+import { FARM_GIGANTAMAX_DEFS, getGigantamaxDefByKey, listGigantamaxStatues } from './farm-gigantamax';
+import { FARM_CROP_REGISTRY, goldenExhibitImagePath, gmaxStatueImagePath } from './farm/crop-registry';
 
 export interface GoldenExhibitDef {
   key: string;
@@ -13,13 +14,12 @@ export const TV_EXHIBIT_IMAGE_PATH = '/FSfarm/assets/exhibits/exhibit_tv.png';
 export const TV_EXHIBIT_DEF: GoldenExhibitDef = { key: TV_EXHIBIT_KEY, cropName: '电视机', statueName: '复古电视机' };
 export interface AnyExhibitDef extends GoldenExhibitDef { kind: 'golden' | 'gigantamax' | 'tv'; }
 
-/** 目前可金化的四种基础作物与雕像；顺序与黄金巨大化雪碧图一致 */
-export const FARM_GOLDEN_EXHIBITS: GoldenExhibitDef[] = [
-  { key: 'wheat', cropName: '小麦', statueName: '金巨大化小麦雕像' },
-  { key: 'watermelon', cropName: '西瓜', statueName: '金巨大化西瓜雕像' },
-  { key: 'tomato', cropName: '番茄', statueName: '金巨大化番茄雕像' },
-  { key: 'cabbage', cropName: '大白菜', statueName: '金巨大化大白菜雕像' },
-];
+/** 全部内置作物的金巨大化雕像；顺序与黄金巨大化雪碧图一致，由作物注册表派生 */
+export const FARM_GOLDEN_EXHIBITS: GoldenExhibitDef[] = FARM_CROP_REGISTRY.map((c) => ({
+  key: c.key,
+  cropName: c.name,
+  statueName: `金巨大化${c.name}雕像`,
+}));
 
 /** 特殊配方所用的金坷垃商店物品 ID（当前线上配置为 30 号） */
 export const FARM_GOLD_FERTILIZER_ITEM_ID = 30;
@@ -62,9 +62,9 @@ export function farmExhibitImagePath(landKey: unknown, exhibitKey: string): stri
   const base = exhibitBaseColorForLand(landKey);
   if (exhibitKey.startsWith(GIGANTAMAX_EXHIBIT_PREFIX)) {
     const g = getGigantamaxDefByKey(exhibitKey.slice(GIGANTAMAX_EXHIBIT_PREFIX.length));
-    return `/FSfarm/assets/gigantamax/statues/gigantamax_statue_${base}_${g?.key || 'wheat'}.png`;
+    return gmaxStatueImagePath(base, g?.key || 'wheat');
   }
-  return `/FSfarm/assets/exhibits/exhibit_${base}_${exhibitKey}.png`;
+  return goldenExhibitImagePath(base, exhibitKey);
 }
 
 /** 查询某件展品当前归属数量：金/极巨化看雕像仓库，电视机看永久农具背包。 */
@@ -101,6 +101,51 @@ export async function listExhibitStatues(db: D1Database, guildId: string, userId
     ...gmax.map((d) => ({ key: `${GIGANTAMAX_EXHIBIT_PREFIX}${d.key}`, cropName: d.cropName, statueName: d.statueName, quantity: d.quantity, kind: 'gigantamax' as const })),
     ...(tvQty > 0 ? [{ ...TV_EXHIBIT_DEF, quantity: tvQty, kind: 'tv' as const }] : []),
   ];
+}
+
+/** 可回收的展品全集：所有金巨大化作物雕像与所有极巨化作物雕像，明确排除电视机。 */
+export function listRecyclableExhibits(): AnyExhibitDef[] {
+  return [
+    ...FARM_GOLDEN_EXHIBITS.map((d) => ({ ...d, kind: 'golden' as const })),
+    ...FARM_GIGANTAMAX_DEFS.map((d) => ({
+      key: `${GIGANTAMAX_EXHIBIT_PREFIX}${d.key}`,
+      cropName: d.cropName,
+      statueName: d.statueName,
+      kind: 'gigantamax' as const,
+    })),
+  ];
+}
+
+export interface RecyclableExhibitStorage {
+  def: AnyExhibitDef;
+  table: 'farm_golden_statues' | 'farm_gigantamax_statues';
+  statueKey: string;
+}
+
+/** 将配置/需求中的展品 key 解析为雕像仓库位置；电视机和未知 key 返回 null，不参与回收。 */
+export function resolveRecyclableExhibitStorage(rawKey: unknown): RecyclableExhibitStorage | null {
+  const def = getAnyExhibitByKey(rawKey);
+  if (!def || def.kind === 'tv') return null;
+  if (def.kind === 'gigantamax') {
+    return {
+      def,
+      table: 'farm_gigantamax_statues',
+      statueKey: def.key.startsWith(GIGANTAMAX_EXHIBIT_PREFIX) ? def.key.slice(GIGANTAMAX_EXHIBIT_PREFIX.length) : def.key,
+    };
+  }
+  return { def, table: 'farm_golden_statues', statueKey: def.key };
+}
+
+/** 回收结算用：读取所有可回收展品库存（金巨大化用原 key，极巨化统一加 gmax: 前缀）。查询失败直接抛出，不当成零库存。 */
+export async function loadRecyclableExhibitInventory(db: D1Database, guildId: string, userId: string): Promise<Map<string, number>> {
+  const [gold, gmax] = await Promise.all([
+    db.prepare('SELECT statue_key, quantity FROM farm_golden_statues WHERE guild_id = ? AND user_id = ? AND quantity > 0').bind(guildId, userId).all<{ statue_key: string; quantity: number }>(),
+    db.prepare('SELECT statue_key, quantity FROM farm_gigantamax_statues WHERE guild_id = ? AND user_id = ? AND quantity > 0').bind(guildId, userId).all<{ statue_key: string; quantity: number }>(),
+  ]);
+  const inventory = new Map<string, number>();
+  for (const row of gold.results ?? []) inventory.set(String(row.statue_key), Math.max(0, Math.trunc(Number(row.quantity) || 0)));
+  for (const row of gmax.results ?? []) inventory.set(`${GIGANTAMAX_EXHIBIT_PREFIX}${String(row.statue_key)}`, Math.max(0, Math.trunc(Number(row.quantity) || 0)));
+  return inventory;
 }
 
 /** 给玩家仓库增加/减少某一种金巨大化雕像，返回改后数量 */

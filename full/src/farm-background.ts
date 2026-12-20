@@ -1,14 +1,13 @@
 /** FS农场 · 网页版自动背景：持久化最近一次触发的作物背景 */
 import type { Env } from './types';
+import { FARM_BACKGROUND_PRIORITY_KEYS, FARM_CROP_REGISTRY, farmCropNameForBackgroundKey, type FarmBackgroundKey as CropBackgroundKey } from './farm/crop-registry';
 
-export type FarmBackgroundKey = '' | 'tomato' | 'watermelon' | 'cabbage';
+export type FarmBackgroundKey = '' | CropBackgroundKey;
 /** 同时满足或首次补检测时的固定优先级 */
-export const FARM_BACKGROUND_PRIORITY: Array<'tomato' | 'watermelon' | 'cabbage'> = ['tomato', 'watermelon', 'cabbage'];
-const BACKGROUND_BY_CROP: Record<string, 'tomato' | 'watermelon' | 'cabbage'> = {
-  番茄: 'tomato',
-  西瓜: 'watermelon',
-  大白菜: 'cabbage',
-};
+export const FARM_BACKGROUND_PRIORITY: Array<CropBackgroundKey> = [...FARM_BACKGROUND_PRIORITY_KEYS];
+const BACKGROUND_BY_CROP: Record<string, CropBackgroundKey> = Object.fromEntries(
+  FARM_CROP_REGISTRY.filter((c) => c.backgroundKey).map((c) => [c.name, c.backgroundKey!]),
+);
 /** 同类作物在土有效地块数量严格超过该值触发 */
 export const FARM_BACKGROUND_COUNT_THRESHOLD = 10;
 
@@ -18,12 +17,12 @@ export function farmBackgroundKeyForCropName(name: unknown): FarmBackgroundKey {
 
 export function normalizeFarmBackgroundKey(key: unknown): FarmBackgroundKey {
   const k = String(key ?? '');
-  return k === 'tomato' || k === 'watermelon' || k === 'cabbage' ? k : '';
+  return (FARM_BACKGROUND_PRIORITY as string[]).includes(k) ? (k as CropBackgroundKey) : '';
 }
 
 async function setFarmBackground(env: Env, guildId: string, userId: string, key: FarmBackgroundKey): Promise<boolean> {
   if (!key) return false;
-  const r = await env.DB.prepare("UPDATE farm_players SET background_key = ?, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND COALESCE(background_key, '') <> ?").bind(key, guildId, userId, key).run().catch(() => null);
+  const r = await env.DB.prepare("UPDATE farm_players SET background_key = ?, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND COALESCE(background_key, '') <> ?").bind(key, guildId, userId, key).run();
   return Number((r?.meta as { changes?: number } | undefined)?.changes ?? 0) > 0;
 }
 
@@ -55,8 +54,46 @@ export async function onFarmCropPlanted(env: Env, guildId: string, userId: strin
  * 网页加载时确保背景状态：已有持久值直接保留（收获不换回）；
  * 仅在从未触发/无有效值时补检测现有巨大化与>10地块，按固定优先级触发一次。
  */
-export async function ensureFarmBackground(env: Env, guildId: string, userId: string): Promise<FarmBackgroundKey> {
+export interface FarmBackgroundPrefetch {
+  player: { background_key?: unknown };
+  crops: Array<{ id: number; name: string }>;
+  plots: Array<{ crop_id: number; weather_destroyed?: unknown; dry_withered?: unknown; stolen_by?: unknown }>;
+  giants: Array<{ crop_id: number }>;
+}
+
+export async function ensureFarmBackground(
+  env: Env,
+  guildId: string,
+  userId: string,
+  /** 网页农场已持有这些快照时直接复用，避免一次玩家读取和两次全田聚合。 */
+  prefetched?: FarmBackgroundPrefetch,
+): Promise<FarmBackgroundKey> {
   try {
+    if (prefetched) {
+      const existing = normalizeFarmBackgroundKey(prefetched.player.background_key);
+      if (existing) return existing;
+      const cropNames = new Map<number, string>();
+      for (const crop of prefetched.crops) cropNames.set(Number(crop.id), String(crop.name || ''));
+      const giantCrops = new Set<string>();
+      for (const giant of prefetched.giants) {
+        const name = cropNames.get(Number(giant.crop_id));
+        if (name) giantCrops.add(name);
+      }
+      const counts = new Map<string, number>();
+      for (const plot of prefetched.plots) {
+        if (Number(plot.weather_destroyed) === 1 || Number(plot.dry_withered) === 1 || String(plot.stolen_by || '').trim()) continue;
+        const name = cropNames.get(Number(plot.crop_id));
+        if (name) counts.set(name, (counts.get(name) || 0) + 1);
+      }
+      for (const key of FARM_BACKGROUND_PRIORITY) {
+        const name = farmCropNameForBackgroundKey(key);
+        if (giantCrops.has(name) || (counts.get(name) || 0) > FARM_BACKGROUND_COUNT_THRESHOLD) {
+          await setFarmBackground(env, guildId, userId, key);
+          return key;
+        }
+      }
+      return '';
+    }
     const player = await env.DB.prepare('SELECT background_key FROM farm_players WHERE guild_id = ? AND user_id = ?').bind(guildId, userId).first<{ background_key?: string }>();
     if (!player) return '';
     const existing = normalizeFarmBackgroundKey(player.background_key);
@@ -70,7 +107,7 @@ export async function ensureFarmBackground(env: Env, guildId: string, userId: st
     const counts = new Map<string, number>();
     for (const r of countsRes.results ?? []) counts.set(String(r.name || ''), Number(r.n) || 0);
     for (const key of FARM_BACKGROUND_PRIORITY) {
-      const name = key === 'tomato' ? '番茄' : key === 'watermelon' ? '西瓜' : '大白菜';
+      const name = farmCropNameForBackgroundKey(key);
       if (giantCrops.has(name) || (counts.get(name) || 0) > FARM_BACKGROUND_COUNT_THRESHOLD) {
         // 即使此前恰好同值也会因 existing='' 而需要落库；setFarmBackground 的条件 <> 对空值成立。
         await setFarmBackground(env, guildId, userId, key);

@@ -32,8 +32,11 @@
       <button type="button" class="nav-tab is-active" data-view="farm" data-ui="nav.farm"></button>
       <button type="button" class="nav-tab" data-view="shop" data-ui="nav.shop"></button>
       <button type="button" class="nav-tab" data-view="visit" data-ui="nav.visit"></button>
+      <button type="button" class="nav-tab" data-view="techtree" data-ui="nav.techTree"></button>
+      <button type="button" class="nav-tab" data-view="workshop" data-ui="nav.workshop"></button>
       <button type="button" class="nav-tab" data-view="reland" data-ui="nav.reland"></button>
       <button type="button" class="nav-tab" id="settingsTabBtn" data-view="settings" hidden data-ui="nav.settings"></button>
+      <button id="farmerFriendBtn" class="btn farmer-friend-entry-btn" type="button">农民之友</button>
     </nav>
 
     <main class="main-content">
@@ -45,17 +48,23 @@
           </div>
         </div>
         <p class="detail-line" data-ui="auth.gateHint"></p>
-        <div class="btn-row"><a class="btn btn-primary" href="/api/auth/login?next=/FSfarm/" data-ui="auth.gateLogin"></a></div>
+        <div class="btn-row"><a id="discordLoginBtn" class="btn btn-primary" href="/api/auth/login?next=/FSfarm/" data-ui="auth.gateLogin"></a></div>
+        <form id="testLoginForm" class="btn-row" hidden>
+          <input id="testUsernameInput" type="text" name="username" minlength="2" maxlength="20" autocomplete="username" aria-label="测试用户名" placeholder="输入用户名" required />
+          <button id="testLoginBtn" class="btn btn-primary" type="submit" data-ui="auth.gateLogin"></button>
+        </form>
       </section>
       <section id="view-farm" class="view-section">
         <div id="claimArea" hidden></div>
         <div id="farmArea" hidden>
           <div class="farm-topline">
             <div id="weatherBar" class="weather-bar"></div>
+            <div id="farmTaxBar" class="farm-tax-bar"></div>
             <button id="refreshFarmBtn" class="btn btn-ghost" type="button" data-ui="farm.refresh"></button>
           </div>
           <div id="noticeBox" class="notice-box" hidden></div>
           <div id="offlineNotice" class="offline-notice" hidden></div>
+          <div id="batchSelectBar" class="batch-select-bar" hidden></div>
           <div class="farm-grid">
             <aside id="farmCareRail" class="farm-care-rail" hidden></aside>
             <div class="farm-stage-wrap">
@@ -98,8 +107,12 @@
             <select id="visitTarget"></select>
             <button id="startVisitBtn" class="btn btn-primary" type="button" data-ui="visit.start"></button>
             <button id="leaveVisitBtn" class="btn btn-ghost" type="button" hidden data-ui="visit.leave"></button>
+            <button id="visitHistoryBtn" class="btn btn-ghost" type="button">拜访历史</button>
           </div>
           <p class="hint-line" data-ui="visit.hint"></p>
+          <p class="hint-line" id="visitTicketStatus"></p>
+          <label id="visitTicketChoice" class="hint-line" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="visitUseTicket" /><span id="visitUseTicketLabel"></span></label>
+          <label id="visitSuperStealChoice" class="hint-line" style="display:none;align-items:center;gap:6px;cursor:pointer;margin-left:12px"><input type="checkbox" id="visitUseSuperSteal" /><span id="visitUseSuperStealLabel"></span></label>
         </div>
         <div id="visitArea" hidden>
           <div id="visitSummary" class="visit-summary"></div>
@@ -118,6 +131,28 @@
         <div id="relandArea"></div>
       </section>
 
+      <section id="view-techtree" class="view-section" hidden>
+        <div class="section-head">
+          <div>
+            <h2 data-ui="techTree.title"></h2>
+            <p class="section-sub" data-ui="techTree.subtitle"></p>
+          </div>
+          <div id="techTreeHeadActions" class="tech-tree-head-actions"></div>
+        </div>
+        <div id="techTreeNotice" class="tech-tree-notice" hidden></div>
+        <div id="techTreeRoot" class="tech-tree-root"></div>
+      </section>
+
+      <section id="view-workshop" class="view-section" hidden>
+        <div class="section-head">
+          <div>
+            <h2 data-ui="workshop.title"></h2>
+            <p class="section-sub" data-ui="workshop.subtitle"></p>
+          </div>
+        </div>
+        <div id="workshopRoot" class="workshop-root"></div>
+      </section>
+
       <section id="view-settings" class="view-section" hidden>
         <div class="section-head">
           <div>
@@ -125,8 +160,56 @@
             <p class="section-sub" data-ui="settings.subtitle"></p>
           </div>
         </div>
-        <div class="settings-grid">
-          <div class="panel">
+        <div class="settings-grid" id="settingsGrid">
+          <div class="panel personal-settings-panel">
+            <h3 data-ui="settings.personalTitle"></h3>
+            <p class="section-sub personal-settings-sub" data-ui="settings.personalSubtitle"></p>
+            <div class="personal-setting-list">
+              <div class="personal-setting-row">
+                <div class="personal-setting-copy">
+                  <strong data-ui="settings.boxPlantTitle"></strong>
+                  <span class="field-note" data-ui="settings.boxPlantNote"></span>
+                </div>
+                <button type="button" class="setting-toggle" id="setBoxPlantSelect" data-setting-toggle="boxPlantSelect" role="switch" aria-checked="true"><span class="setting-toggle-track" aria-hidden="true"><span class="setting-toggle-knob"></span></span><span class="setting-toggle-label">已开启</span></button>
+              </div>
+              <div class="personal-setting-row">
+                <div class="personal-setting-copy">
+                  <strong data-ui="settings.boxFertilizeTitle"></strong>
+                  <span class="field-note" data-ui="settings.boxFertilizeNote"></span>
+                </div>
+                <button type="button" class="setting-toggle" id="setBoxFertilizeSelect" data-setting-toggle="boxFertilizeSelect" role="switch" aria-checked="true"><span class="setting-toggle-track" aria-hidden="true"><span class="setting-toggle-knob"></span></span><span class="setting-toggle-label">已开启</span></button>
+              </div>
+              <div class="personal-setting-row">
+                <div class="personal-setting-copy">
+                  <strong data-ui="settings.boxHarvestTitle"></strong>
+                  <span class="field-note" data-ui="settings.boxHarvestNote"></span>
+                </div>
+                <button type="button" class="setting-toggle" id="setBoxHarvestSelect" data-setting-toggle="boxHarvestSelect" role="switch" aria-checked="true"><span class="setting-toggle-track" aria-hidden="true"><span class="setting-toggle-knob"></span></span><span class="setting-toggle-label">已开启</span></button>
+              </div>
+              <div class="personal-setting-row">
+                <div class="personal-setting-copy">
+                  <strong data-ui="settings.boxClearTitle"></strong>
+                  <span class="field-note" data-ui="settings.boxClearNote"></span>
+                </div>
+                <button type="button" class="setting-toggle" id="setBoxClearSelect" data-setting-toggle="boxClearSelect" role="switch" aria-checked="true"><span class="setting-toggle-track" aria-hidden="true"><span class="setting-toggle-knob"></span></span><span class="setting-toggle-label">已开启</span></button>
+              </div>
+              <div class="personal-setting-row">
+                <div class="personal-setting-copy">
+                  <strong data-ui="settings.boxCompostTitle"></strong>
+                  <span class="field-note" data-ui="settings.boxCompostNote"></span>
+                </div>
+                <button type="button" class="setting-toggle" id="setBoxCompostSelect" data-setting-toggle="boxCompostSelect" role="switch" aria-checked="true"><span class="setting-toggle-track" aria-hidden="true"><span class="setting-toggle-knob"></span></span><span class="setting-toggle-label">已开启</span></button>
+              </div>
+              <div class="personal-setting-row">
+                <div class="personal-setting-copy">
+                  <strong data-ui="settings.darkTitle"></strong>
+                  <span class="field-note" data-ui="settings.darkNote"></span>
+                </div>
+                <button type="button" class="setting-toggle" id="setDarkMode" data-setting-toggle="darkMode" role="switch" aria-checked="false"><span class="setting-toggle-track" aria-hidden="true"><span class="setting-toggle-knob"></span></span><span class="setting-toggle-label">已关闭</span></button>
+              </div>
+            </div>
+          </div>
+          <div class="panel" data-owner-only hidden>
             <h3 data-ui="settings.runTitle"></h3>
             <div class="form-grid">
               <label><span data-ui="settings.giantPctLabel"></span><input id="setGiantPct" type="number" min="0" max="100" step="0.1" /></label>
@@ -135,7 +218,7 @@
             </div>
             <button id="saveConfigBtn" class="btn btn-primary" type="button" data-ui="settings.save"></button>
           </div>
-          <div class="panel">
+          <div class="panel" data-owner-only hidden>
             <h3 data-ui="settings.weatherTitle"></h3>
             <div class="weather-config" id="weatherWeights"></div>
             <div class="inline-actions">
@@ -160,6 +243,27 @@
         <button id="modalCancelBtn" class="btn btn-ghost" type="button" data-ui="common.cancel"></button>
         <button id="modalConfirmBtn" class="btn btn-primary" type="button" data-ui="common.confirm"></button>
       </div>
+    </div>
+  </div>
+
+  <div id="farmerFriendModal" class="modal" hidden>
+    <div class="modal-card farmer-friend-card" role="dialog" aria-modal="true" aria-labelledby="farmerFriendTitle">
+      <div class="farmer-friend-head">
+        <h3 id="farmerFriendTitle" class="farmer-friend-title"></h3>
+        <button id="farmerFriendClose" class="btn btn-ghost btn-sm" type="button">关闭</button>
+      </div>
+      <div id="farmerFriendBody" class="farmer-friend-body"></div>
+      <div id="farmerFriendActions" class="modal-actions farmer-friend-actions"></div>
+    </div>
+  </div>
+
+  <div id="visitHistoryModal" class="modal" hidden>
+    <div class="modal-card visit-history-card" role="dialog" aria-modal="true" aria-labelledby="visitHistoryTitle">
+      <div class="visit-history-head">
+        <h3 id="visitHistoryTitle" class="visit-history-title">拜访历史（最近 30 天）</h3>
+        <button id="visitHistoryClose" class="btn btn-ghost btn-sm" type="button">关闭</button>
+      </div>
+      <div id="visitHistoryBody" class="visit-history-body"></div>
     </div>
   </div>
 

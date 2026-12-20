@@ -1,21 +1,21 @@
 /** 处罚申诉到期结算（由 Cron 定时触发）：统计票数、执行结果、编辑消息 */
-import { claimAppeal, closeAppealRow, extendPunishmentOneDay, getPunishment, listDueAppeals, reopenAppeal, revokePunishment, tallyAppealVotes } from './db';
+import { claimAppeal, closeAppealRow, extendPunishmentOneDay, getPunishment, listDueAppeals, modDb, reopenAppeal, revokePunishment, tallyAppealVotes } from './db';
 import type { Env } from './types';
 
 const API = 'https://discord.com/api/v10';
 
 export async function processDueAppeals(env: Env): Promise<{ processed: number }> {
-  const due = await listDueAppeals(env.DB);
+  const due = await listDueAppeals(modDb(env));
   let processed = 0;
   for (const a of due) {
     // 原子认领，避免多个 Cron 重复结算
-    if (!(await claimAppeal(env.DB, a.id))) continue;
-    const t = await tallyAppealVotes(env.DB, a.id);
+    if (!(await claimAppeal(modDb(env), a.id))) continue;
+    const t = await tallyAppealVotes(modDb(env), a.id);
     let result = t.release > t.aggravate ? 'RELEASE' : t.aggravate > t.release ? 'AGGRAVATE' : 'TIE';
     try {
-      const p = await getPunishment(env.DB, a.punishment_id);
+      const p = await getPunishment(modDb(env), a.punishment_id);
       if (result === 'RELEASE') {
-        const r = await revokePunishment(env.DB, a.punishment_id, {
+        const r = await revokePunishment(modDb(env), a.punishment_id, {
           moderator_id: 'system',
           moderator_name: '申诉投票',
           reason: '申诉投票通过：解除处罚',
@@ -25,16 +25,16 @@ export async function processDueAppeals(env: Env): Promise<{ processed: number }
         if (!p || !p.expires_at || p.status !== 'ACTIVE') {
           result = 'NOEFFECT'; // 永久处罚或已结束，无法加刑
         } else {
-          await extendPunishmentOneDay(env.DB, a.punishment_id);
+          await extendPunishmentOneDay(modDb(env), a.punishment_id);
         }
       }
     } catch (e) {
       // 结算失败：把申诉退回 OPEN 以便下次 Cron 重试，不产生“假成功”
       console.error('[appeal] apply result error, reopen', a.id, e);
-      await reopenAppeal(env.DB, a.id).catch(() => {});
+      await reopenAppeal(modDb(env), a.id).catch(() => {});
       continue;
     }
-    await closeAppealRow(env.DB, a.id, result, t.release, t.aggravate);
+    await closeAppealRow(modDb(env), a.id, result, t.release, t.aggravate);
     if (env.BOT_TOKEN) {
       await updateAppealMessage(env, a, result, t.release, t.aggravate).catch((e) => console.error('[appeal] edit message error', e));
     }

@@ -16,22 +16,17 @@ import { convertMessageText, detectPromptInjection, checkModelOutput, LONGYU_SYS
 import { getLlmConfig } from '../llm';
 import { getGptifyRemaining, consumeGptifyUse, getClaudeRemaining, consumeClaudeUse, getDeepseekRemaining, consumeDeepseekUse, getDoubaoRemaining, consumeDoubaoUse, getCatgirlRemaining, consumeCatgirlUse, getPhantomTarget, consumePhantomUse, type PhantomTargetRow } from '../props';
 import { catgirlTransform } from '../catgirl';
+import { kouqiuTransform } from '../kouqiu';
+import { getKouqiuRemaining, consumeKouqiuUse } from '../props';
+import { wineTruncateTransform } from '../wine-truncate';
+import { getWineTruncateRemaining, consumeWineTruncateUse } from '../props';
+import { huoxingwenTransform } from '../huoxingwen';
+import { getHuoxingwenRemaining, consumeHuoxingwenUse } from '../props';
 import { getClaudeFilterConfig, matchClaudeFilter, CLAUDE_SUSPEND_TEXT } from '../claude-filter';
+import { hmacHex, safeEqual } from './signature';
 
+const aiDb = (env: Env): D1Database => env.AUX_DB || env.DB;
 const WEBHOOK_NAME = '消息改写';
-
-async function hmacHex(secret: string, message: string): Promise<string> {
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(message));
-  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
 
 /** webhook 用户名限制：1-80 字符，不能含 clyde / discord */
 function cleanWebhookName(name: string): string {
@@ -67,7 +62,7 @@ async function getOrCreateWebhook(env: Env, gid: string, channelId: string): Pro
   const token = env.BOT_TOKEN || '';
   if (!token) return { ok: false, error: '主 Bot 未配置 BOT_TOKEN' };
   try {
-    const cached = await env.DB.prepare('SELECT webhook_id, token FROM message_rewrite_webhooks WHERE channel_id = ?')
+    const cached = await aiDb(env).prepare('SELECT webhook_id, token FROM message_rewrite_webhooks WHERE channel_id = ?')
       .bind(channelId)
       .first<{ webhook_id: string; token: string }>();
     if (cached) return { ok: true, webhook: { id: cached.webhook_id, token: cached.token } };
@@ -100,7 +95,7 @@ async function getOrCreateWebhook(env: Env, gid: string, channelId: string): Pro
 }
 
 async function saveWebhook(env: Env, gid: string, channelId: string, info: WebhookInfo): Promise<void> {
-  await env.DB
+  await aiDb(env)
     .prepare(
       "INSERT INTO message_rewrite_webhooks (channel_id, guild_id, webhook_id, token, created_at) VALUES (?, ?, ?, ?, datetime('now')) " +
         'ON CONFLICT(channel_id) DO UPDATE SET webhook_id = excluded.webhook_id, token = excluded.token'
@@ -111,7 +106,7 @@ async function saveWebhook(env: Env, gid: string, channelId: string, info: Webho
 }
 
 async function dropWebhookCache(env: Env, channelId: string): Promise<void> {
-  await env.DB.prepare('DELETE FROM message_rewrite_webhooks WHERE channel_id = ?').bind(channelId).run().catch(() => null);
+  await aiDb(env).prepare('DELETE FROM message_rewrite_webhooks WHERE channel_id = ?').bind(channelId).run().catch(() => null);
 }
 
 type RewriteRecord = {
@@ -127,7 +122,7 @@ type RewriteRecord = {
 };
 
 async function saveRewriteRecord(env: Env, r: RewriteRecord): Promise<void> {
-  await env.DB
+  await aiDb(env)
     .prepare(
       'INSERT INTO message_rewrites (guild_id, channel_id, message_id, author_id, author_name, original_content, converted_content, status, error, created_at) ' +
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now')) " +
@@ -207,7 +202,7 @@ export async function handleMessageRewrite(request: Request, env: Env): Promise<
   if (!content.trim()) return json({ ok: true, skipped: true, reason: 'empty_content' });
 
   // 幂等：处理成功过 / 正在处理中 / 已拦截 的同一条消息不再重复处理
-  const prev = await env.DB.prepare('SELECT status FROM message_rewrites WHERE message_id = ?').bind(messageId).first<{ status: string }>();
+  const prev = await aiDb(env).prepare('SELECT status FROM message_rewrites WHERE message_id = ?').bind(messageId).first<{ status: string }>();
   if (prev && (prev.status === 'DONE' || prev.status === 'PROCESSING' || prev.status === 'BLOCKED')) {
     return json({ ok: true, duplicate: true, status: prev.status });
   }
@@ -221,16 +216,19 @@ export async function handleMessageRewrite(request: Request, env: Env): Promise<
   const dsLeft = await getDeepseekRemaining(env.DB, gid, authorId).catch(() => 0);
   const dbLeft = await getDoubaoRemaining(env.DB, gid, authorId).catch(() => 0);
   const catLeft = await getCatgirlRemaining(env.DB, gid, authorId).catch(() => 0);
+  const kouLeft = await getKouqiuRemaining(env.DB, gid, authorId).catch(() => 0);
+  const wineLeft = await getWineTruncateRemaining(env.DB, gid, authorId).catch(() => 0);
+  const hxwLeft = await getHuoxingwenRemaining(env.DB, gid, authorId).catch(() => 0);
   const phRow: PhantomTargetRow | null = await getPhantomTarget(env.DB, gid, authorId).catch(() => null);
   const phLeft = phRow && Number(phRow.remaining || 0) > 0 ? Number(phRow.remaining || 0) : 0;
-  if (!(gptLeft > 0) && !(claudeLeft > 0) && !(dsLeft > 0) && !(dbLeft > 0) && !(catLeft > 0) && !(phLeft > 0)) return json({ ok: true, skipped: true, reason: 'no_prop_effect' });
+  if (!(gptLeft > 0) && !(claudeLeft > 0) && !(dsLeft > 0) && !(dbLeft > 0) && !(catLeft > 0) && !(kouLeft > 0) && !(wineLeft > 0) && !(hxwLeft > 0) && !(phLeft > 0)) return json({ ok: true, skipped: true, reason: 'no_prop_effect' });
 
   let converted = '';
-  let effectKind: 'gptify' | 'deepseek' | 'doubao' | 'catgirl' | 'claude' | 'phantom' = 'gptify';
+  let effectKind: 'gptify' | 'deepseek' | 'doubao' | 'catgirl' | 'kouqiu' | 'wine_truncate' | 'huoxingwen' | 'claude' | 'phantom' = 'gptify';
 
   // Claude翻译器：纯正则检测，不调大模型。命中 → 把消息替换为封号文案（扣 1 次）；不命中 → 整条跳过（不动、不扣）
   if (claudeLeft > 0) {
-    const claudeCfg = await getClaudeFilterConfig(env.DB);
+    const claudeCfg = await getClaudeFilterConfig(aiDb(env));
     const hitRule = matchClaudeFilter(content, claudeCfg);
     if (!hitRule) return json({ ok: true, skipped: true, reason: 'claude_no_match' });
     converted = CLAUDE_SUSPEND_TEXT;
@@ -242,6 +240,12 @@ export async function handleMessageRewrite(request: Request, env: Env): Promise<
     effectKind = 'doubao';
   } else if (catLeft > 0) {
     effectKind = 'catgirl';
+  } else if (kouLeft > 0) {
+    effectKind = 'kouqiu';
+  } else if (wineLeft > 0) {
+    effectKind = 'wine_truncate';
+  } else if (hxwLeft > 0) {
+    effectKind = 'huoxingwen';
   } else if (phLeft > 0) {
     effectKind = 'phantom';
   }
@@ -249,6 +253,15 @@ export async function handleMessageRewrite(request: Request, env: Env): Promise<
   if (effectKind === 'catgirl') {
     // 猫娘翻译器：纯文本转换（不调模型、不受 AI改写 开关影响）
     converted = catgirlTransform(content);
+  } else if (effectKind === 'kouqiu') {
+    // 口球：纯文本转换（不调模型、不受 AI改写 开关影响）
+    converted = kouqiuTransform(content);
+  } else if (effectKind === 'wine_truncate') {
+    // 洗脚用红酒：纯文本转换（不调模型、不受 AI改写 开关影响）
+    converted = wineTruncateTransform(content);
+  } else if (effectKind === 'huoxingwen') {
+    // 满山红葡萄酒：纯文本转换（不调模型、不受 AI改写 开关影响）
+    converted = huoxingwenTransform(content);
   } else if (effectKind === 'phantom') {
     // 幻影坦克：不改写文字，只把 webhook 的发送者名字/头像换成伪装对象；附件仍以链接保留
     converted = content;
@@ -256,9 +269,9 @@ export async function handleMessageRewrite(request: Request, env: Env): Promise<
     if (links.length) converted = (converted ? converted + '\n' : '') + links.join('\n');
   }
 
-  if (effectKind !== 'claude' && effectKind !== 'catgirl' && effectKind !== 'phantom') {
+  if (effectKind !== 'claude' && effectKind !== 'catgirl' && effectKind !== 'kouqiu' && effectKind !== 'wine_truncate' && effectKind !== 'huoxingwen' && effectKind !== 'phantom') {
     // AI改写：读后台设置（API Key + 龙语 / 鱼八股 / 豆包腔 各自的开关与提示词）
-    const llm = await getLlmConfig(env.DB);
+    const llm = await getLlmConfig(aiDb(env));
     if (!llm.api_key) {
       return json({ ok: true, skipped: true, reason: 'llm_disabled' });
     }
@@ -327,7 +340,7 @@ export async function handleMessageRewrite(request: Request, env: Env): Promise<
     error: null,
   };
   // 占位：先落一条 PROCESSING，防止同一条消息并发重复处理
-  const claim = await env.DB
+  const claim = await aiDb(env)
     .prepare(
       'INSERT INTO message_rewrites (guild_id, channel_id, message_id, author_id, author_name, original_content, converted_content, status, error, created_at) ' +
         "VALUES (?, ?, ?, ?, ?, ?, ?, 'PROCESSING', NULL, datetime('now')) " +
@@ -419,6 +432,9 @@ export async function handleMessageRewrite(request: Request, env: Env): Promise<
   else if (effectKind === 'deepseek') await consumeDeepseekUse(env.DB, gid, authorId);
   else if (effectKind === 'doubao') await consumeDoubaoUse(env.DB, gid, authorId);
   else if (effectKind === 'catgirl') await consumeCatgirlUse(env.DB, gid, authorId);
+  else if (effectKind === 'kouqiu') await consumeKouqiuUse(env.DB, gid, authorId);
+  else if (effectKind === 'wine_truncate') await consumeWineTruncateUse(env.DB, gid, authorId);
+  else if (effectKind === 'huoxingwen') await consumeHuoxingwenUse(env.DB, gid, authorId);
   else if (effectKind === 'phantom') await consumePhantomUse(env.DB, gid, authorId);
   else await consumeGptifyUse(env.DB, gid, authorId);
   return json({ ok: true, status: 'DONE', channel_id: channelId, message_id: messageId, deleted_status: delStatus });
@@ -440,7 +456,7 @@ export async function handleRewriteTargets(request: Request, env: Env): Promise<
   if (!safeEqual(expect, sig)) return jsonError(401, '签名不匹配');
   const gid = String(env.GUILD_ID || '').trim();
   if (!gid) return jsonError(400, '未配置 GUILD_ID');
-  const llm = await getLlmConfig(env.DB);
+  const llm = await getLlmConfig(aiDb(env));
   const gptEnabled = !!(llm.api_key && llm.longyu_enabled);
   const dsEnabled = !!(llm.api_key && llm.yubagu_enabled);
   const dbEnabled = !!(llm.api_key && llm.doubao_enabled);
@@ -492,6 +508,29 @@ export async function handleRewriteTargets(request: Request, env: Env): Promise<
   const catRows = catRes.results ?? [];
   const catgirlRemaining: Record<string, number> = {};
   for (const r of catRows) catgirlRemaining[String(r.user_id)] = Number(r.remaining || 0);
+  // 口球 不依赖大模型：只要还有剩余次数就加入转发名单
+  const kouRes = await env.DB
+    .prepare('SELECT user_id, remaining FROM kouqiu_targets WHERE guild_id = ? AND remaining > 0 ORDER BY user_id')
+    .bind(gid)
+    .all<{ user_id: string; remaining: number }>();
+  const kouRows = kouRes.results ?? [];
+  const kouqiuRemaining: Record<string, number> = {};
+  for (const r of kouRows) kouqiuRemaining[String(r.user_id)] = Number(r.remaining || 0);
+  // 洗脚用红酒 不依赖大模型：只要还有剩余次数就加入转发名单
+  const wineRes = await env.DB
+    .prepare('SELECT user_id, remaining FROM wine_truncate_targets WHERE guild_id = ? AND remaining > 0 ORDER BY user_id')
+    .bind(gid)
+    .all<{ user_id: string; remaining: number }>();
+  const wineRows = wineRes.results ?? [];
+  const wineTruncateRemaining: Record<string, number> = {};
+  for (const r of wineRows) wineTruncateRemaining[String(r.user_id)] = Number(r.remaining || 0);
+  const hxwRes = await env.DB
+    .prepare('SELECT user_id, remaining FROM huoxingwen_targets WHERE guild_id = ? AND remaining > 0 ORDER BY user_id')
+    .bind(gid)
+    .all<{ user_id: string; remaining: number }>();
+  const hxwRows = hxwRes.results ?? [];
+  const huoxingwenRemaining: Record<string, number> = {};
+  for (const r of hxwRows) huoxingwenRemaining[String(r.user_id)] = Number(r.remaining || 0);
   // 幻影坦克 不依赖大模型：只要还有剩余次数就加入转发名单
   const phRes = await env.DB
     .prepare('SELECT user_id, remaining FROM phantom_targets WHERE guild_id = ? AND remaining > 0 ORDER BY user_id')
@@ -506,6 +545,9 @@ export async function handleRewriteTargets(request: Request, env: Env): Promise<
   for (const r of dbRows) targetSet.add(String(r.user_id));
   for (const r of claudeRows) targetSet.add(String(r.user_id));
   for (const r of catRows) targetSet.add(String(r.user_id));
+  for (const r of kouRows) targetSet.add(String(r.user_id));
+  for (const r of wineRows) targetSet.add(String(r.user_id));
+  for (const r of hxwRows) targetSet.add(String(r.user_id));
   for (const r of phRows) targetSet.add(String(r.user_id));
   return json({
     ok: true,
@@ -516,6 +558,9 @@ export async function handleRewriteTargets(request: Request, env: Env): Promise<
     doubao_remaining: doubaoRemaining,
     claude_remaining: claudeRemaining,
     catgirl_remaining: catgirlRemaining,
+    kouqiu_remaining: kouqiuRemaining,
+    wine_truncate_remaining: wineTruncateRemaining,
+    huoxingwen_remaining: huoxingwenRemaining,
     phantom_remaining: phantomRemaining,
     llm_enabled: gptEnabled,
     yubagu_enabled: dsEnabled,

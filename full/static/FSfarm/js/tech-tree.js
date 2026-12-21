@@ -12,6 +12,13 @@ const TT_NODE_SIZE_DEFAULT = 72;
 const TT_NODE_SIZE_MIN = 32;
 const TT_NODE_SIZE_MAX = 200;
 const TT_UPGRADE_ICON_BASE = '/FSfarm/assets/tech-tree/upgrades_128/';
+const TT_LAND_TREE_KEY = 'land_transform';
+const TT_LAND_KEYS = ['yellow_land', 'red_land', 'black_land'];
+const TT_LAND_BACKGROUND_FALLBACK = {
+  yellow_land: '/FSfarm/assets/tech-tree/land/yellow_land_vertical.png',
+  red_land: '/FSfarm/assets/tech-tree/land/red_land_vertical.png',
+  black_land: '/FSfarm/assets/tech-tree/land/black_land_vertical.png',
+};
 const TT_UPGRADE_ICONS = [
   ['wheat_sheaf', '小麦'],
   ['watermelon', '西瓜'],
@@ -20,6 +27,14 @@ const TT_UPGRADE_ICONS = [
   ['grape_fruiting', '葡萄'],
   ['lemon_fruiting', '柠檬'],
 ];
+
+function landTreeBackgroundUrl() {
+  const liveLand = String(state.farm?.player?.land || '');
+  const payloadLand = String(state.techTree?.viewerLandKey || '');
+  const landKey = TT_LAND_KEYS.includes(liveLand) ? liveLand : (TT_LAND_KEYS.includes(payloadLand) ? payloadLand : 'yellow_land');
+  const map = state.techTree?.landBackgrounds || TT_LAND_BACKGROUND_FALLBACK;
+  return map[landKey] || TT_LAND_BACKGROUND_FALLBACK.yellow_land;
+}
 
 function ttText(path, fallback) {
   const value = t(path);
@@ -52,14 +67,26 @@ function safeNode(node) {
   };
 }
 
+function cropDefByCostKey(cropKey) {
+  return (state.bootstrap?.crops || []).find((crop) => String(crop.costKey || crop.id) === String(cropKey));
+}
+
 function cropNameOf(cropKey) {
   return state.techTree?.trees?.find((tree) => tree.cropKey === cropKey)?.cropName
-    || state.bootstrap?.crops?.find((crop) => crop.id === cropKey)?.name
+    || cropDefByCostKey(cropKey)?.name
     || cropKey;
 }
 
+function costNameOf(cropKey) {
+  const crop = cropDefByCostKey(cropKey);
+  if (crop) return crop.ornamental ? (crop.fruitName || crop.name) : `${crop.name}果实`;
+  return `${cropNameOf(cropKey)}果实`;
+}
+
 function farmCropStockOf(cropKey) {
-  return Math.max(0, Math.trunc(Number(state.farm?.player?.crops?.[cropKey]) || 0));
+  const crop = cropDefByCostKey(cropKey);
+  const id = crop?.id || cropKey;
+  return Math.max(0, Math.trunc(Number(state.farm?.player?.crops?.[id]) || 0));
 }
 
 function isTechNodeUnlocked(cropKey, nodeId) {
@@ -144,7 +171,7 @@ function successorsHtml(tree, nodeId) {
 
 function detailHtml(tree, node) {
   const costs = (node.costs || []).length
-    ? (node.costs || []).map((c) => `<span class="tech-tree-chip">${esc(cropNameOf(c.cropKey))}果实 ×${esc(String(c.quantity))}</span>`).join('')
+    ? (node.costs || []).map((c) => `<span class="tech-tree-chip">${esc(costNameOf(c.cropKey))} ×${esc(String(c.quantity))}</span>`).join('')
     : `<span class="tech-tree-muted">${esc(ttText('techTree.noCost', '暂无消耗品'))}</span>`;
   const effects = (node.effects || []).length
     ? `<ul class="tech-tree-effect-list">${node.effects.map((e) => `<li>${esc(effectText(e))}</li>`).join('')}</ul>`
@@ -165,7 +192,7 @@ function detailHtml(tree, node) {
     ? `<div class="tech-tree-unlock-state is-unlocked">${esc(ttText('techTree.unlockedBadge', '已解锁 · 生效中'))}</div>`
     : `<div class="tech-tree-unlock-area">
         ${missingPre.length ? `<p class="tech-tree-unlock-reason">${esc(ttText('techTree.unlockNeedPrereq', '前置未解锁：'))}${esc(missingPre.map((id) => nodeName(tree, id)).join('、'))}</p>` : ''}
-        ${shortCosts.length ? `<p class="tech-tree-unlock-reason">${esc(ttText('techTree.unlockNeedCost', '消耗品不足：'))}${esc(shortCosts.map((c) => `${cropNameOf(c.cropKey)}果实 ${c.have}/${c.need}`).join('、'))}</p>` : ''}
+        ${shortCosts.length ? `<p class="tech-tree-unlock-reason">${esc(ttText('techTree.unlockNeedCost', '消耗品不足：'))}${esc(shortCosts.map((c) => `${costNameOf(c.cropKey)} ${c.have}/${c.need}`).join('、'))}</p>` : ''}
         ${canUnlock ? `<button type="button" class="btn btn-primary" data-tt-unlock="${esc(node.id)}" data-tt-unlock-crop="${esc(tree.cropKey)}">${esc(ttText('techTree.unlockButton', '解锁'))}</button>` : ''}
       </div>`;
   return `<div class="tech-tree-detail">
@@ -187,8 +214,16 @@ function detailHtml(tree, node) {
 }
 
 function cropOptionsHtml(selected) {
-  return (state.techTree?.trees || [])
-    .map((tree) => `<option value="${esc(tree.cropKey)}"${tree.cropKey === selected ? ' selected' : ''}>${esc(tree.cropName)}</option>`)
+  const opts = [];
+  const seen = new Set();
+  for (const crop of state.bootstrap?.crops || []) {
+    const key = String(crop.costKey || crop.id || '');
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    opts.push({ key, name: crop.ornamental ? (crop.fruitName || crop.name) : `${crop.name}果实` });
+  }
+  return opts
+    .map((o) => `<option value="${esc(o.key)}"${o.key === selected ? ' selected' : ''}>${esc(o.name)}</option>`)
     .join('');
 }
 
@@ -314,10 +349,12 @@ function nodeButtonHtml(cropKey, node) {
 function boardHtml(tree, editing) {
   const nodes = tree.nodes || [];
   const lines = nodes.flatMap((n) => (n.prereqIds || []).map((pre) => ({ from: pre, to: n.id })));
-  const baseHtml = tree.backgroundImage
-    ? `<div class="tech-tree-base tech-tree-base-image" aria-hidden="true" style="background-image:url('${esc(tree.backgroundImage)}')"></div>`
-    : `<div class="tech-tree-base" aria-hidden="true" style="background-position:100% ${(Number(tree.row) / 5 * 100).toFixed(4)}%"></div>`;
-  return `<div class="tech-tree-board${editing ? ' is-editing' : ''}" data-tt-board="${esc(tree.cropKey)}">
+  const isLandTree = tree.cropKey === TT_LAND_TREE_KEY;
+  const backgroundImage = isLandTree ? landTreeBackgroundUrl() : tree.backgroundImage;
+  const baseHtml = backgroundImage
+    ? `<div class="tech-tree-base tech-tree-base-image" aria-hidden="true" style="background-image:url('${esc(backgroundImage)}')"></div>`
+    : `<div class="tech-tree-base" aria-hidden="true" style="background-position:100% ${(Number(tree.row) / 7 * 100).toFixed(4)}%"></div>`;
+  return `<div class="tech-tree-board${editing ? ' is-editing' : ''}${isLandTree ? ' is-land-tree' : ''}" data-tt-board="${esc(tree.cropKey)}">
     ${baseHtml}
     <svg class="tech-tree-lines" aria-hidden="true"><defs><marker id="tt-arrow-${esc(tree.cropKey)}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path class="tech-tree-arrow" d="M 0 0 L 10 5 L 0 10 z"></path></marker></defs><g></g></svg>
     ${nodes.map((node) => nodeButtonHtml(tree.cropKey, node)).join('')}
@@ -370,6 +407,8 @@ export async function loadTechTree() {
       canEdit: !!res.canEdit,
       trees: (res.trees || []).map((tree) => ({ ...tree, nodes: (tree.nodes || []).map(safeNode) })),
       unlockedNodeIds: Array.isArray(res.unlockedNodeIds) ? res.unlockedNodeIds : [],
+      viewerLandKey: res.viewerLandKey || 'yellow_land',
+      landBackgrounds: res.landBackgrounds || null,
     };
     if (!state.techTree.canEdit) {
       state.techTreeEditMode = false;

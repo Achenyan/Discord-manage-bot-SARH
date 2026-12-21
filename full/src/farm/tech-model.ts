@@ -1,4 +1,5 @@
 import { FARM_CROP_REGISTRY } from './crop-registry';
+import { FARM_ORNAMENTAL_COST_KEYS } from './ornamental';
 
 export const FARM_TECH_TREE_MAX_NODES = 200;
 export const FARM_TECH_TREE_NAME_MAX = 40;
@@ -12,12 +13,21 @@ export const FARM_TECH_TREE_NODE_SIZE_DEFAULT = 72;
 export const FARM_TECH_TREE_NODE_SIZE_MIN = 32;
 export const FARM_TECH_TREE_NODE_SIZE_MAX = 200;
 export const FARM_TECH_TREE_CROP_KEYS = FARM_CROP_REGISTRY.map((c) => c.key);
+/** 科技树消耗品允许的 cropKey：8种内置作物 + 3种观赏作物果实（red_rose/blue_hyacinth/pink_hydrangea）。 */
+export const FARM_TECH_TREE_COST_KEYS = [...FARM_TECH_TREE_CROP_KEYS, ...FARM_ORNAMENTAL_COST_KEYS];
 export const FARM_TECH_TREE_FERTILIZER_KEY = 'fertilizer';
 export const FARM_TECH_TREE_THIEF_KEY = 'thief';
-export const FARM_TECH_TREE_TREE_KEYS = [...FARM_TECH_TREE_CROP_KEYS, FARM_TECH_TREE_FERTILIZER_KEY, FARM_TECH_TREE_THIEF_KEY];
+export const FARM_TECH_TREE_LAND_KEY = 'land_transform';
+export const FARM_TECH_TREE_LAND_BACKGROUNDS: Record<string, string> = {
+  yellow_land: '/FSfarm/assets/tech-tree/land/yellow_land_vertical.png',
+  red_land: '/FSfarm/assets/tech-tree/land/red_land_vertical.png',
+  black_land: '/FSfarm/assets/tech-tree/land/black_land_vertical.png',
+};
+export const FARM_TECH_TREE_TREE_KEYS = [FARM_TECH_TREE_LAND_KEY, ...FARM_TECH_TREE_CROP_KEYS, FARM_TECH_TREE_FERTILIZER_KEY, FARM_TECH_TREE_THIEF_KEY];
 export const FARM_TECH_TREE_EXTRA_TREES = [
-  { key: FARM_TECH_TREE_FERTILIZER_KEY, name: '肥料', row: 6, backgroundImage: '/FSfarm/assets/icons/jinkela.png' },
-  { key: FARM_TECH_TREE_THIEF_KEY, name: '小偷', row: 7, backgroundImage: '/FSfarm/assets/tech-tree/bungee_zombie.png' },
+  { key: FARM_TECH_TREE_LAND_KEY, name: '土地改造', row: -1, backgroundImage: FARM_TECH_TREE_LAND_BACKGROUNDS.yellow_land },
+  { key: FARM_TECH_TREE_FERTILIZER_KEY, name: '肥料', row: 8, backgroundImage: '/FSfarm/assets/icons/jinkela.png' },
+  { key: FARM_TECH_TREE_THIEF_KEY, name: '小偷', row: 9, backgroundImage: '/FSfarm/assets/tech-tree/bungee_zombie.png' },
 ] as const;
 
 export interface FarmTechTreeCost {
@@ -63,6 +73,9 @@ export interface FarmTechTreeCropView {
 export interface FarmTechTreePayload {
   canEdit: boolean;
   trees: FarmTechTreeCropView[];
+  /** 当前查看者农场所选土地（未认领默认黄土地）；仅用于“土地改造”树的底图选择。 */
+  viewerLandKey?: 'yellow_land' | 'red_land' | 'black_land';
+  landBackgrounds?: Record<string, string>;
 }
 
 export interface FarmTechTreeCropEffects {
@@ -84,6 +97,24 @@ export interface FarmTechTreeCropEffects {
   theftYieldBonusPct: number;
   /** 小偷树：造成的东道主减产加成百分点（同类取最高，进阶覆盖入门）。 */
   theftPenaltyBonusPct: number;
+  /** 土地改造树：每个需水阶段开始时无需浇水的概率（同类取最高，单位%）。 */
+  noWaterChancePct: number;
+  /** 土地改造树：完整收获时留存1颗种子的概率（同类取最高，单位%）。 */
+  seedRetentionChancePct: number;
+  /** 土地改造树：访客踩中地雷后地雷保留可再次触发的概率（单位%）。 */
+  mineReuseChancePct: number;
+  /** 土地改造树：收音机天气出错率降低的百分点（基础10%）。 */
+  radioErrorReductionPct: number;
+  /** 土地改造树：进入新阶段时自动除草的概率（单位%，配置值为负数按绝对值计）。 */
+  autoWeedChancePct: number;
+  /** 土地改造树：土地自身收获倍率加成百分点（同类只取最高阶）。 */
+  landHarvestBonusPct: number;
+  /** 土地改造树：是否获得1×4花坛（0/1）。 */
+  flowerbedCount: number;
+  /** 土地改造树：主土地新增地块数（最高4，达到4启用4×4规格）。 */
+  extraLandSlots: number;
+  /** 土地改造树：已解锁的观赏作物种子名（按「解锁…种子」效果名解析，去重）。 */
+  ornamentalSeedUnlockNames: string[];
 }
 
 export interface FarmTechTreeEffectTotals {
@@ -163,7 +194,7 @@ export function normalizeFarmTechTreeNodes(cropKey: string, raw: unknown): FarmT
       if (!c || typeof c !== 'object' || Array.isArray(c)) return fail(prefix + '消耗品格式错误');
       const cc = c as Record<string, unknown>;
       const ccKey = textOf(cc.cropKey);
-      if (!FARM_TECH_TREE_CROP_KEYS.includes(ccKey)) return fail(prefix + '消耗品包含未知作物');
+      if (!FARM_TECH_TREE_COST_KEYS.includes(ccKey)) return fail(prefix + '消耗品包含未知作物');
       if (costCrops.has(ccKey)) return fail(prefix + '同一作物的消耗品只能填一条');
       costCrops.add(ccKey);
       const qty = finiteNumber(cc.quantity);

@@ -12,3 +12,7 @@ DROP TABLE IF EXISTS audit_log;
 DROP TABLE IF EXISTS users;
 DROP TABLE IF EXISTS moderators;
 DROP TABLE IF EXISTS bot_config;
+DROP TABLE IF EXISTS farm_vat_income;
+DROP TABLE IF EXISTS farm_vat_config;
+DROP TABLE IF EXISTS wine_reverse_targets;
+DROP TABLE IF EXISTS wine_truncate_targets;

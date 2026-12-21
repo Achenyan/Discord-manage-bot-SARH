@@ -4,6 +4,7 @@ import { Env } from '../types';
 import { FarmCrop, listFarmCrops } from './crops';
 import { FARM_GIANT_BLOCKS } from './giant-repository';
 import { FARM_SLOT_COUNT, FarmPlot } from './growth';
+import { FARM_MAIN_SLOT_COUNT_EXPANDED, getFarmLandTechEffects, isFlowerbedSlot } from './land-tech';
 import { listFarmPlots } from './plot-repository';
 import { FarmActionResult } from './plots';
 import { hasFarmToolKind } from './tool-ownership';
@@ -23,7 +24,7 @@ export interface FarmPotatoMineTrap {
 /** 埋雷格对应的2×2巨大化组合：取现有相邻2×2巨大化组合表中第一个包含该格的组合（确定性）。 */
 export function getFarmPotatoMineBlock(slot: number): { key: string; slots: number[] } | null {
   const n = Number(slot);
-  if (!Number.isInteger(n) || n < 0 || n >= FARM_SLOT_COUNT) return null;
+  if (!Number.isInteger(n) || n < 0 || n >= FARM_MAIN_SLOT_COUNT_EXPANDED) return null;
   const block = FARM_GIANT_BLOCKS.find((b) => b.slots.includes(n));
   return block ? { key: block.key, slots: [...block.slots] } : null;
 }
@@ -72,13 +73,15 @@ export function getFarmPotatoMineTrapForSlot(
  */
 export async function placePotatoMine(env: Env, guildId: string, userId: string, slot: number): Promise<FarmActionResult> {
   const n = Number(slot);
-  if (!Number.isInteger(n) || n < 0 || n >= FARM_SLOT_COUNT) return { ok: false, message: '未知地块' };
-  const [offline, hasMine, crops, plots] = await Promise.all([
+  if (!Number.isInteger(n) || !((n >= 0 && n < 12) || (n >= 12 && n < FARM_MAIN_SLOT_COUNT_EXPANDED))) return { ok: false, message: isFlowerbedSlot(n) ? '花坛不可埋设土豆地雷' : '未知地块' };
+  const [offline, hasMine, crops, plots, landTech] = await Promise.all([
     isFarmerOffline(env.DB, guildId, userId),
     hasFarmToolKind(env, guildId, userId, 'POTATO_MINE').catch(() => false),
     listFarmCrops(env.DB, guildId).catch(() => [] as FarmCrop[]),
     listFarmPlots(env.DB, guildId, userId).catch(() => [] as FarmPlot[]),
+    getFarmLandTechEffects(env.DB, guildId, userId),
   ]);
+  if (n >= 12 && n >= 12 + landTech.extraLandSlots) return { ok: false, message: '该地块尚未解锁（需要土地改造·土地扩展）' };
   if (offline) return { ok: false, message: FARM_OFFLINE_BLOCK_MESSAGE };
   if (!hasMine) return { ok: false, message: '背包里没有土豆地雷，请先到 /供销社 购买。' };
   const plot = plots.find((p) => Number(p.slot) === n);
@@ -95,7 +98,7 @@ export async function placePotatoMine(env: Env, guildId: string, userId: string,
   if (existing.some((t) => t.blockSlots.some((s) => block.slots.includes(s)))) {
     return { ok: false, message: '该2×2区域附近已有土豆地雷，请选择其他地块埋雷' };
   }
-  const overlapping = Array.from({ length: FARM_SLOT_COUNT }, (_, s) => s)
+  const overlapping = Array.from({ length: FARM_MAIN_SLOT_COUNT_EXPANDED }, (_, s) => s)
     .filter(s => getFarmPotatoMineBlock(s)?.slots.some(candidate => block.slots.includes(candidate)));
   const tool = await findMineTool(env, guildId, userId, 'POTATO_MINE');
   if (!tool) return { ok: false, message: '背包里没有土豆地雷了，请先到 /供销社 购买。' };

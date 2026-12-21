@@ -13,16 +13,21 @@ import { Env } from '../../types';
 import { FarmCrop, listFarmCrops } from '../crops';
 import { FARM_LANDS, getFarmLand, getFarmPlayer } from '../foundation';
 import { processFarmGiantCandidates } from '../giants';
-import { FARM_STAGE_LABEL, FarmPlotBuff, getFarmCompostBonusPct, getFarmEffectiveWeedCount, getFarmGrowth, getFarmPlotGrowthArgs, isGoldenFarmCompost, normalizeFarmWeatherHarvestMultiplier } from '../growth';
+import { FARM_STAGE_LABEL, FarmPlotBuff, getFarmCompostBonusPct, getFarmEffectiveWeedCount, getFarmGrowth, getFarmPlotEffectiveWeedMask, getFarmPlotGrowthArgs, isGoldenFarmCompost, normalizeFarmWeatherHarvestMultiplier } from '../growth';
 import { FARM_LONG_TERM_MAX_HARVESTS, applyFarmLongTermYield, getFarmLongTermHarvestCount, getFarmLongTermYieldPercent, isFarmLongTermEligiblePlot } from '../long-term-crops';
 import { listFarmPotatoMineTraps } from '../mines';
 import { listFarmPlotBuffs, listFarmPlots } from '../plot-repository';
-import { getFarmPropCropConfigMap, getFarmPropVisualByEffectType } from '../prop-mutations';
+import { getFarmPropCropConfigMap, getFarmPropVisualByEffectType, getFarmKoujiaoMutationQuantity } from '../prop-mutations';
+import { getFarmEdibleFoodDefByName, getFarmFoodEffect, getFarmFoodQuality, getFarmEdibleFoodEffective, describeFarmEdibleFoodEffect } from '../food-effects';
+import { FARM_FLOWERBED_LAND, FARM_FLOWERBED_SLOT_BASE, farmAllowedSlots, farmFlowerbedSlotCount, farmMainSlotCount, getFarmLandTechEffects, isFlowerbedSlot, type FarmLandTechEffects } from '../land-tech';
 import { getFarmGigantamaxNextFertilizerFromState } from '../tool-inventory';
 import { ensureFarmWeather } from '../weather';
 import { getFarmTaxStatus } from '../../farm-tax';
+import { getProductionVatStatus } from '../../production-vat';
+import { getFarmCropFruitName, getFarmFertilizableStageLimit, getFarmOrnamentalHarvestKind, getFarmOrnamentalStageImagePath, isFarmHarvestableStage, isFarmOrnamentalCrop, isFarmStealableStage } from '../ornamental';
 import { buildWebWeatherInfoFrom, getDisplayNames, webCropKey, webCropRow, webLandDef } from './web-model';
 const EMPTY_FARM_TAX_STATUS = { configured: false, day: 0, week: 0, dayRate: 0, weekRate: 0, effectiveRate: 0 };
+const EMPTY_PRODUCTION_VAT_STATUS = { configured: false, day: 0, week: 0, dayRate: 0, weekRate: 0, effectiveRate: 0 };
 export async function buildWebPlayer(env: Env, gid: string, userId: string, name: string, crops: FarmCrop[], prefetched?: { buffRows?: FarmPlotBuff[]; farmPlayer?: any; tuning?: FarmGameConfig }): Promise<any> {
   const [farmPlayer, seniority, chickenShit, holdingsRes, buffRows, statues, gmaxStatues] = await Promise.all([
     prefetched?.farmPlayer !== undefined ? Promise.resolve(prefetched.farmPlayer) : getFarmPlayer(env.DB, gid, userId).catch(() => null),
@@ -47,6 +52,7 @@ export async function buildWebPlayer(env: Env, gid: string, userId: string, name
   const harvests: Record<string, number> = {};
   const ownedKindsSet = new Set<string>();
   let herbicideQty = 0;
+  let koujiaoSakeQty = 0;
   for (const row of holdingsRes.results ?? []) {
     const quantity = Number(row.quantity) || 0;
     if (row.kind === 'tool') {
@@ -54,6 +60,7 @@ export async function buildWebPlayer(env: Env, gid: string, userId: string, name
       const toolKind = String(row.tool_kind || '').trim().toUpperCase();
       if (toolKind) ownedKindsSet.add(toolKind);
       if (toolKind === 'HERBICIDE_SPRAY') herbicideQty += quantity;
+      if (toolKind === 'KOUJIAO_SAKE') koujiaoSakeQty += quantity;
       continue;
     }
     const key = webCropKey(cropMap.get(Number(row.item_id)));
@@ -61,9 +68,10 @@ export async function buildWebPlayer(env: Env, gid: string, userId: string, name
     if (row.kind === 'seed') seeds[key] = quantity;
     else if (row.kind === 'harvest') harvests[key] = quantity;
   }
-  const buffs = Array.from({ length: 12 }, () => false);
-  const buffPct = Array.from({ length: 12 }, () => 0);
-  const buffGolden = Array.from({ length: 12 }, () => 0);
+  const buffSlotCapacity = FARM_FLOWERBED_SLOT_BASE + 4;
+  const buffs = Array.from({ length: buffSlotCapacity }, () => false);
+  const buffPct = Array.from({ length: buffSlotCapacity }, () => 0);
+  const buffGolden = Array.from({ length: buffSlotCapacity }, () => 0);
   for (const b of buffRows) {
     if (Number(b.compost) !== 1 || !Number.isInteger(Number(b.slot))) continue;
     const pct = getFarmCompostBonusPct(b);
@@ -84,6 +92,35 @@ export async function buildWebPlayer(env: Env, gid: string, userId: string, name
     }),
     ...(ownedKindsSet.has('TV') ? [{ key: TV_EXHIBIT_KEY, name: TV_EXHIBIT_DEF.statueName, quantity: 1, kind: 'tv', image: farmExhibitImagePath(exhibitLandKey, TV_EXHIBIT_KEY) }] : []),
   ];
+  const [foodRes, activeFood] = await Promise.all([
+    env.DB.prepare(`SELECT f.item_id AS itemId, f.quantity AS quantity, f.quality AS quality, COALESCE(i.name, '食材') AS name, COALESCE(i.food_icon, '') AS icon
+      FROM farm_food_inventory f
+      LEFT JOIN seniority_shop_items i ON i.id = f.item_id AND i.guild_id = f.guild_id AND i.shop_key = 'farm' AND i.item_type = 'FARM_FOOD'
+      WHERE f.guild_id = ? AND f.user_id = ? AND f.quantity > 0 ORDER BY f.item_id ASC, f.quality ASC`).bind(gid, userId).all<any>(),
+    getFarmFoodEffect(env.DB, gid, userId).catch(() => null),
+  ]);
+  const foodInventory = (foodRes.results ?? []).map((row: any) => {
+    const name = String(row.name || '食材');
+    const def = getFarmEdibleFoodDefByName(name);
+    const quality = getFarmFoodQuality(row.quality);
+    const effective = def ? getFarmEdibleFoodEffective(def, quality) : null;
+    return {
+      itemId: Number(row.itemId) || 0,
+      name,
+      quantity: Math.max(0, Math.trunc(Number(row.quantity) || 0)),
+      icon: String(row.icon || '') || (def?.icon || ''),
+      qualityKey: quality.key,
+      qualityName: quality.name,
+      qualityColorName: quality.colorName,
+      qualityColor: quality.color,
+      qualityMultiplier: quality.multiplier,
+      edible: !!def,
+      effectType: def?.effectType || '',
+      effectiveMultiplier: effective?.multiplier ?? 1,
+      effectiveUses: effective?.uses ?? 0,
+      description: def ? describeFarmEdibleFoodEffect(def, quality) : '食材：可在农场作坊工作站作为原料使用。',
+    };
+  }).filter((row: any) => row.quantity > 0);
   return {
     id: userId,
     name: name || `成员${userId.slice(-4)}`,
@@ -94,6 +131,9 @@ export async function buildWebPlayer(env: Env, gid: string, userId: string, name
     seeds, tools, crops: harvests, buffs, buffPct, buffGolden,
     ownedToolKinds: Array.from(ownedKindsSet),
     herbicideQty,
+    koujiaoSakeQty,
+    foodInventory,
+    activeFoodEffect: activeFood ? { effectType: activeFood.effectType, label: activeFood.def.name, remaining: activeFood.remaining, multiplier: activeFood.multiplier, description: activeFood.def.description } : null,
     hasGoldenHoe,
     normalCompostPct,
     normalCompostMultiplier: Math.round((1 + normalCompostPct / 100) * 100) / 100,
@@ -129,23 +169,31 @@ export async function buildWebFarmView(env: Env, gid: string, userId: string, na
       ? runtimeTuningPromise.then((tuning) => ensureFarmWeather(env, gid, prefetchedWeatherNow, tuning)).catch(() => null)
       : null;
   const taxPromise = getFarmTaxStatus(env.DB, gid, userId).catch(() => EMPTY_FARM_TAX_STATUS);
-  const [crops, farmPlayer, runtimeTuning, tax] = await Promise.all([
+  const vatTaxPromise = getProductionVatStatus(env.DB, gid, userId).catch(() => EMPTY_PRODUCTION_VAT_STATUS);
+  const [crops, farmPlayer, runtimeTuning, tax, vatTax] = await Promise.all([
     opts.crops ? Promise.resolve(opts.crops) : listFarmCrops(env.DB, gid),
     prefetchedPlayer !== undefined ? Promise.resolve(prefetchedPlayer) : getFarmPlayer(env.DB, gid, userId).catch(() => null),
     runtimeTuningPromise,
     taxPromise,
+    vatTaxPromise,
   ]);
+  const landTech = await getFarmLandTechEffects(env.DB, gid, userId);
   if (!farmPlayer?.land) {
     const [player, weatherInfo] = await Promise.all([
       buildWebPlayer(env, gid, userId, name, crops, { farmPlayer, tuning: runtimeTuning }),
       ensureWeatherPromise || ensureFarmWeather(env, gid, now, runtimeTuning).catch(() => null),
     ]);
     const hasRadio = Array.isArray(player.ownedToolKinds) && player.ownedToolKinds.includes('RADIO');
-    return { player, land: null, plots: [], weather: buildWebWeatherInfoFrom(weatherInfo, runtimeTuning, now, hasRadio), timeScale: 1, notices: '', tax };
+    return { player, land: null, plots: [], weather: buildWebWeatherInfoFrom(weatherInfo, runtimeTuning, now, hasRadio, landTech.radioErrorReductionPct), timeScale: 1, notices: '', tax, vatTax };
   }
   const offlineActive = Number(farmPlayer.offline_mode) === 1 && Number(farmPlayer.offline_started_at) > 0;
   if (offlineActive) now = Number(farmPlayer.offline_started_at);
   const landDef = applyFarmLandTuning(getFarmLand(farmPlayer.land) || FARM_LANDS[0], runtimeTuning);
+  const mainSlotCount = farmMainSlotCount(landTech);
+  const landDisplayDef = landTech.extraLandSlots >= 4
+    ? { ...landDef, image: landDef.image.replace('_map.png', '_map_4x4.png') }
+    : landDef;
+  const flowerbedLandView = { ...webLandDef(FARM_FLOWERBED_LAND, {}), slotCount: farmFlowerbedSlotCount(landTech), enabled: farmFlowerbedSlotCount(landTech) > 0 };
   const runtimeDisplay = buildFsFarmDisplay({ tuning: runtimeTuning });
   const storedBackgroundKey = normalizeFarmBackgroundKey(farmPlayer.background_key);
   const weatherInfo = await (ensureWeatherPromise || ensureFarmWeather(env, gid, now, runtimeTuning).catch(() => null));
@@ -195,8 +243,9 @@ export async function buildWebFarmView(env: Env, gid: string, userId: string, na
   const propInfoMap = new Map<number, { name: string; effectType: string }>();
   for (const item of propItems) propInfoMap.set(Number(item.id), { name: String(item.name || ''), effectType: String((item as any).effect_type || '') });
   const herbicideQty = Math.max(0, Number(player.herbicideQty) || 0);
+  const koujiaoSakeQty = Math.max(0, Number(player.koujiaoSakeQty) || 0);
   const giantReps = new Map<number, number>();
-  for (let slot = 0; slot < 12; slot++) {
+  for (let slot = 0; slot < mainSlotCount; slot++) {
     const p = plotMap.get(slot);
     const giantId = Number(p?.giant_id) || 0;
     if (giantId > 0) {
@@ -207,7 +256,7 @@ export async function buildWebFarmView(env: Env, gid: string, userId: string, na
   const stolenIds = plotRows.map((p) => String(p.stolen_by || '').trim()).filter(Boolean);
   const gmaxNextFert = new Map<number, number>();
   // 零额外 D1 查询：直接使用本次已加载的地块、作物、buffPct、生长计算与判定记录。
-  for (const centerSlot of [5, 6]) {
+  for (const centerSlot of [5, 6, 9, 10]) {
     if (!plotMap.has(centerSlot)) continue;
     const nextId = getFarmGigantamaxNextFertilizerFromState(centerSlot, plotRows as any, crops, player.buffPct || [], gmaxRollsRes.results ?? [], landDef, now, player.buffGolden || []);
     if (nextId) gmaxNextFert.set(centerSlot, nextId);
@@ -219,21 +268,24 @@ export async function buildWebFarmView(env: Env, gid: string, userId: string, na
   }
 
   const plots: any[] = [];
-  for (let slot = 0; slot < 12; slot++) {
+  for (const slot of farmAllowedSlots(landTech)) {
     const p = plotMap.get(slot);
+    const isFlowerbed = isFlowerbedSlot(slot);
+    const baseLand = isFlowerbed ? FARM_FLOWERBED_LAND : landDef;
     if (!p || !p.crop_id) {
       const emptyBuffPct = Number(player.buffPct?.[slot] || 0);
-      plots.push({ slot, empty: true, buff: !!player.buffs[slot], buffPct: emptyBuffPct, buffMultiplier: emptyBuffPct > 0 ? Math.round((1 + emptyBuffPct / 100) * 100) / 100 : 1, blocked: false, potatoMine: false });
+      plots.push({ slot, area: isFlowerbed ? 'flowerbed' : 'main', empty: true, buff: !!player.buffs[slot], buffPct: emptyBuffPct, buffMultiplier: emptyBuffPct > 0 ? Math.round((1 + emptyBuffPct / 100) * 100) / 100 : 1, blocked: false, potatoMine: false });
       continue;
     }
     const crop = cropMap.get(Number(p.crop_id));
     if (!crop) {
       const emptyBuffPct = Number(player.buffPct?.[slot] || 0);
-      plots.push({ slot, empty: true, buff: !!player.buffs[slot], buffPct: emptyBuffPct, buffMultiplier: emptyBuffPct > 0 ? Math.round((1 + emptyBuffPct / 100) * 100) / 100 : 1, blocked: false, potatoMine: false });
+      plots.push({ slot, area: isFlowerbed ? 'flowerbed' : 'main', empty: true, buff: !!player.buffs[slot], buffPct: emptyBuffPct, buffMultiplier: emptyBuffPct > 0 ? Math.round((1 + emptyBuffPct / 100) * 100) / 100 : 1, blocked: false, potatoMine: false });
       continue;
     }
+    const isOrnamental = isFarmOrnamentalCrop(crop);
     // 一次解析土地快照、浇水/晴天/肥料事件，并与产量、能力判定共用同一组结果。
-    const growthInput = getFarmPlotGrowthArgs(p, landDef);
+    const growthInput = getFarmPlotGrowthArgs(p, baseLand);
     const waterTimes = growthInput.opts.waterTimes;
     const techGrowthMul = 1 + (Number(p.tech_tree_growth_pct) || 0) / 100;
     const g = getFarmGrowth(crop, p.planted_at, now, growthInput.speed * techGrowthMul, growthInput.opts);
@@ -245,7 +297,7 @@ export async function buildWebFarmView(env: Env, gid: string, userId: string, na
     const bit = 1 << g.stageIndex;
     const buffPct = Number(player.buffPct?.[slot] || 0);
     const plotLand = growthInput.land;
-    const effectiveWeedCount = getFarmEffectiveWeedCount(plotLand, p.weed_mask);
+    const effectiveWeedCount = getFarmEffectiveWeedCount(plotLand, p.weed_mask, p);
     const snapshot = parseFarmPlotLandSnapshot(p.land_snapshot);
     const weedBonusPct = effectiveWeedCount * (snapshot.weedBonusPct ?? 10);
     const weatherMult = normalizeFarmWeatherHarvestMultiplier(p.weather_harvest_mult);
@@ -258,22 +310,27 @@ export async function buildWebFarmView(env: Env, gid: string, userId: string, na
     const mutated = !!mutationInfo;
     const mutationPropName = mutationInfo ? (propInfoMap.get(mutationInfo.propId)?.name || '变异道具') : '';
     const mutationVisual = mutationInfo ? getFarmPropVisualByEffectType(propInfoMap.get(mutationInfo.propId)?.effectType) : null;
-    const mutationFruitingImage = mutated && !isGiant && g.stageIndex >= 3 && mutationVisual ? mutationVisual.fruitingImage : '';
+    const mutationFruitingImage = mutated && !isGiant && !isOrnamental && g.stageIndex >= 3 && mutationVisual ? mutationVisual.fruitingImage : '';
     const mutationGiantImage = mutated && isGiant && mutationVisual ? mutationVisual.giantImage : '';
     const mutationFruitIcon = mutated && mutationVisual ? mutationVisual.fruitImage : '';
-    const mutationHerbicideEligible = !offlineActive && !blocked && !mutated && !!propConfig && propConfig.trigger_type === 'tool' && propConfig.trigger_value === 'herbicide'
+    const mutationHerbicideEligible = !offlineActive && !blocked && !isOrnamental && !mutated && !!propConfig && propConfig.trigger_type === 'tool' && propConfig.trigger_value === 'herbicide'
       && ((!isGiant && g.stageIndex >= 3) || (isGiant && !goldGiantIds.has(giantId) && !gigantamaxIds.has(giantId)));
     const giantMultiplier = giantMap.get(giantId)?.multiplier || (isGmaxPlot ? runtimeTuning.gigantamaxYieldMultiplier : runtimeTuning.giantYieldMultiplier);
     const buffActive = !!player.buffs[slot];
     const giantYield = isGiant ? giantFruitReward(giantBaseAmount, giantMultiplier, p.tech_tree_yield_pct) : 0;
     const longTermEligible = !isGiant && !mutated && isFarmLongTermEligiblePlot(crop, p);
     const longTermCount = getFarmLongTermHarvestCount(p);
-    const estimatedBase = isGiant ? giantYield : plotHarvest(crop,landDef,p,null,{compostPct:buffActive ? buffPct : undefined});
+    const estimatedBase = isGiant ? giantYield : plotHarvest(crop,baseLand,p,null,{compostPct:buffActive ? buffPct : undefined});
     const estimated = longTermEligible ? applyFarmLongTermYield(estimatedBase, longTermCount) : estimatedBase;
+    const mutationKoujiaoEligible = !offlineActive && !blocked && !isOrnamental && !mutated && !!propConfig && Number(propConfig.prop_id) > 0
+      && (!isGiant || (!goldGiantIds.has(giantId) && !gigantamaxIds.has(giantId)));
+    const mutationKoujiaoPropName = mutationKoujiaoEligible ? (propInfoMap.get(Number(propConfig?.prop_id))?.name || '变异道具') : '';
+    const mutationKoujiaoQuantity = mutationKoujiaoEligible ? getFarmKoujiaoMutationQuantity(isGiant ? giantYield : estimatedBase) : 0;
     const mutationHerbicidePropName = mutationHerbicideEligible ? (propInfoMap.get(Number(propConfig?.prop_id))?.name || '变异道具') : '';
     const mutationHerbicideQuantity = mutationHerbicideEligible ? Math.max(1, Math.trunc(Number(estimated) || 0)) : 0;
     plots.push({
       slot,
+      area: isFlowerbed ? 'flowerbed' : 'main',
       empty: false,
       cropId: webCropKey(crop),
       cropName: crop.name,
@@ -291,6 +348,10 @@ export async function buildWebFarmView(env: Env, gid: string, userId: string, na
       stageIndex: g.stageIndex,
       stage: g.stage,
       stageLabel: FARM_STAGE_LABEL[g.stage],
+      ornamental: isOrnamental,
+      ornamentalKind: getFarmOrnamentalHarvestKind(crop, g.stageIndex),
+      ornamentalStageImage: isOrnamental ? getFarmOrnamentalStageImagePath(crop, g.stageIndex) : '',
+      ornamentalFruitName: isOrnamental ? getFarmCropFruitName(crop) : '',
       dry: !!g.dry && !blocked,
       blocked,
       destroyed: Number(p.weather_destroyed) === 1,
@@ -302,7 +363,7 @@ export async function buildWebFarmView(env: Env, gid: string, userId: string, na
       weedCount: effectiveWeedCount,
       weedBonusPct,
       weedAuto: !!plotLand.autoWeed,
-      fertPct: Math.max(0, Number(p.fert_yield_pct) || 0),
+      fertPct: Math.trunc(Number(p.fert_yield_pct) || 0),
       estimatedYield: estimated,
       longTerm: longTermEligible,
       longTermCount,
@@ -311,14 +372,16 @@ export async function buildWebFarmView(env: Env, gid: string, userId: string, na
       nextAtReal: g.nextAtMs,
       remainRealMs: g.remainMs,
       canWater: !blocked && !isGiant && g.stageIndex < 3 && plotLand.needsWater && waterTimes[g.stageIndex] == null,
-      canWeed: !blocked && !isGiant && !plotLand.autoWeed && g.stageIndex < 3 && !(Number(p.weed_mask || 0) & bit),
+      canWeed: !blocked && !isGiant && !plotLand.autoWeed && g.stageIndex < 3 && !((getFarmPlotEffectiveWeedMask(p, p.weed_mask) || 0) & bit),
       gigantamaxNextFertilizerId: gmaxNextFert.get(slot) || null,
-      canFertilizeBase: !blocked && !isGiant && g.stageIndex < 3 && !(Number(p.fert_mask || 0) & bit) || !!gmaxNextFert.get(slot),
-      canHarvest: !blocked && (isGiant || g.stageIndex >= 3),
-      canCompost: !blocked && !isGiant && g.stageIndex >= 2 && !buffActive,
+      canFertilizeBase: !blocked && !isGiant && g.stageIndex < getFarmFertilizableStageLimit(crop) && !(Number(p.fert_mask || 0) & bit) || (!isFlowerbed && !!gmaxNextFert.get(slot)),
+      canHarvest: !blocked && (isGiant || isFarmHarvestableStage(crop, g.stageIndex)),
+      canCompost: !blocked && !isGiant && (g.stage === 'flowering' || g.stage === 'fruiting') && !buffActive,
+      visitCareBlocked: g.stageIndex >= getFarmFertilizableStageLimit(crop),
+      visitCanSteal: isFarmStealableStage(crop, g.stageIndex),
       canUproot: !blocked && !isGiant,
       canClear: blocked,
-      potatoMine: Number(p.potato_mine) === 1,
+      potatoMine: !isFlowerbed && Number(p.potato_mine) === 1,
       mutated,
       mutationPropId: mutationInfo?.propId || 0,
       mutationPropName,
@@ -327,13 +390,17 @@ export async function buildWebFarmView(env: Env, gid: string, userId: string, na
       mutationHerbicideQty: herbicideQty,
       mutationHerbicidePropName,
       mutationHerbicideQuantity,
+      mutationKoujiaoEligible,
+      mutationKoujiaoPropName,
+      mutationKoujiaoQuantity,
+      mutationKoujiaoQty: koujiaoSakeQty,
       mutationFruitingImage,
       mutationGiantImage,
       mutationFruitIcon,
     });
   }
-  // 仅普通巨大化（四株、非金化、非极巨化）整组可沤肥：要求整组株数完整、同种作物、未受损、巨大化记录存在，且组内没有任何一格已有生效中的沤肥增益；
-  // 金巨大化与极巨化禁止沤肥（详情单株与一键均不可，只能采收）
+  // 仅普通巨大化（四株、非金化、非极巨化）整组可沤肥：要求整组株数完整、同种作物、未受损、巨大化记录存在；
+  // 普通巨大化四格即使已有沤肥增益也可再次翻地沤肥（新双倍基础档覆盖旧增益）；金巨大化与极巨化禁止沤肥。
   const giantCompostGroups = new Map<number, any[]>();
   for (const p of plots) {
     if (!p || p.empty || !p.isGiant || !(Number(p.giantId) > 0)) continue;
@@ -346,7 +413,7 @@ export async function buildWebFarmView(env: Env, gid: string, userId: string, na
     if (goldGiantIds.has(gidNum) || gigantamaxIds.has(gidNum)) continue;
     const expectedCount = 4;
     if (group.length !== expectedCount) continue;
-    if (group.some((x) => x.isGold || x.isGigantamax || x.blocked || x.buff || x.empty || x.isMineTrap)) continue;
+    if (group.some((x) => x.isGold || x.isGigantamax || x.blocked || x.empty || x.isMineTrap)) continue;
     if (group.some((x) => String(x.cropId) !== String(group[0].cropId))) continue;
     for (const x of group) x.canCompost = true;
   }
@@ -359,7 +426,7 @@ export async function buildWebFarmView(env: Env, gid: string, userId: string, na
       const fakeCropName = trap.cropName || trapCrop?.name || '';
       for (const blockSlot of trap.blockSlots) {
         const n = Number(blockSlot);
-        if (!Number.isInteger(n) || n < 0 || n >= 12) continue;
+        if (!Number.isInteger(n) || n < 0 || n >= 16) continue;
         plots[n] = {
           slot: n, empty: false,
           cropId: fakeCropId, cropName: fakeCropName, cropRow: fakeCropRow,
@@ -385,5 +452,6 @@ export async function buildWebFarmView(env: Env, gid: string, userId: string, na
   const exhibit = ownsExhibit && exhibitDef ? { key: exhibitDef.key, title: opts.exhibitTitle || FSFARM_DISPLAY.farm.exhibit.title, image: farmExhibitImagePath(landDef.key, exhibitDef.key), alt: exhibitDef.statueName } : null;
   const clearableCount = plots.filter((p: any) => p.blocked === true).length;
   const canBulkClear = Array.isArray(player.ownedToolKinds) && player.ownedToolKinds.includes('GOLDEN_SHOVEL') && clearableCount > 0 && !player.offlineMode;
-  return { player, land: webLandDef(landDef, runtimeDisplay.lands), plots, weather: buildWebWeatherInfoFrom(weatherInfo, runtimeTuning, now, hasRadio), timeScale: 1, exhibit, clearableCount, canBulkClear, tax };
+  const webLand = { ...webLandDef(landDisplayDef, runtimeDisplay.lands), slotCount: mainSlotCount, expanded4x4: landTech.extraLandSlots >= 4, harvestBonusPct: landTech.landHarvestBonusPct };
+  return { player, land: webLand, plots, flowerbed: flowerbedLandView, weather: buildWebWeatherInfoFrom(weatherInfo, runtimeTuning, now, hasRadio, landTech.radioErrorReductionPct), timeScale: 1, exhibit, clearableCount, canBulkClear, tax, vatTax };
 }

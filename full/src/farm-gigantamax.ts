@@ -73,6 +73,8 @@ export function getFarmGigantamaxRecipeProgress(
 export const FARM_GIGANTAMAX_BLOCKS = [
   { key: 'gigantamax_left', centerSlot: 5, slots: [0, 1, 2, 4, 5, 6, 8, 9, 10] as const },
   { key: 'gigantamax_right', centerSlot: 6, slots: [1, 2, 3, 5, 6, 7, 9, 10, 11] as const },
+  { key: 'gigantamax_bottom_left', centerSlot: 9, slots: [4, 5, 6, 8, 9, 10, 12, 13, 14] as const },
+  { key: 'gigantamax_bottom_right', centerSlot: 10, slots: [5, 6, 7, 9, 10, 11, 13, 14, 15] as const },
 ];
 
 export interface GigantamaxDef {

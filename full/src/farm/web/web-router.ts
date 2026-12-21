@@ -13,19 +13,23 @@ import { Env } from '../../types';
 import { FARM_LANDS, claimFarmLand, getEffectiveFarmLand, getFarmPlayer } from '../foundation';
 import { ensureDailyRedFertilizerGrant, farmDailyFertilizerGrantMessage } from '../supplies';
 import { performFarmVisitAction, performFarmVisitFertilize, performFarmVisitSteal } from '../visit-actions';
+import { eatFarmFood } from '../food-effects';
+import { acceptFarmMarketBarter, buyFarmMarketListing, cancelFarmMarketListing, createFarmMarketListing, getFarmMarketState, saveFarmMarketSlogan } from '../market';
+import { getFarmLandTechEffects, isFarmSlotAllowed } from '../land-tech';
 import { FARM_VISIT_SUPER_STEAL_TICKET_COST, getFarmVisit, leaveFarmVisitMessage } from '../visit-core';
 import { getEffectiveFarmVisitCooldownMinutes } from '../visit-effective-config';
 import { buildFarmVisitHistory } from '../visit-history';
 import { getFarmRevengeAvailability, startFarmVisit, startRevengeFarmVisit } from '../visit-session';
 import { FARM_STEAL_TICKET_MAX, FARM_STEAL_TICKET_UNITS_PER_TICKET, getFarmStealTicketState } from '../steal-tickets';
 import { buildFarmTechTreePayload, saveFarmTechTreeCrop, unlockFarmTechTreeNode } from '../tech-tree';
-import { cancelFarmWorkshopJob, claimFarmWorkshopJob, getFarmWorkshopState, hireFarmWorkshopWorker, startFarmWorkshopJob, unlockFarmWorkshopStation } from '../workshop';
+import { cancelFarmWorkshopJob, claimAllReadyFarmWorkshopJobs, claimFarmWorkshopJob, getFarmWorkshopState, hireFarmWorkshopWorker, startFarmWorkshopJob, unlockFarmWorkshopStation } from '../workshop';
+import { startFarmWorkshopBatchBrew, stopFarmWorkshopContinuousBrewing, unlockFarmWorkshopBatchBrew } from '../workshop';
 import { handleFarmAction } from './web-actions';
 import { handleAdminConfig, handleAdminWeather } from './web-admin';
 import { buildBootstrap, buildVisitPayload } from './web-bootstrap';
 import { buildWebFarmView } from './web-farm';
 import { errResp, getDisplayNames, gidOf, jsonResp, okResp } from './web-model';
-import { DEFAULT_FARM_USER_PREFERENCES, FarmUserPreferences, getFarmUserPreferences, saveFarmUserPreferences } from '../user-preferences';
+import { DEFAULT_FARM_USER_PREFERENCES, FarmUserPreferences, getFarmUserPreferences, saveFarmUserPreferences, clearFarmGigantamaxProgress } from '../user-preferences';
 /** 处理 /FSfarm/api/* 请求 */
 export async function handleFsFarmApi(request: Request, env: Env, url: URL): Promise<Response> {
   const path = url.pathname.replace(/^\/FSfarm\/api\/?/, '');
@@ -49,7 +53,9 @@ export async function handleFsFarmApi(request: Request, env: Env, url: URL): Pro
     }
     const response = okResp({ display, testMode: isTestMode(env) });
     if (edgeCache) {
-      const cacheable = new Response(response.body, { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=30' } });
+      // 必须用 clone 的流写缓存；直接消费 response.body 会把要返回给客户端的响应体锁死/耗尽。
+      const clone = response.clone();
+      const cacheable = new Response(clone.body, { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=30' } });
       await edgeCache.put(cacheKey, cacheable).catch(() => null);
     }
     return response;
@@ -108,6 +114,21 @@ export async function handleFsFarmApi(request: Request, env: Env, url: URL): Pro
       if (!r.ok) return errResp(r.message, 400);
       return okResp({ message: r.message, state: await getFarmWorkshopState(env.DB, gid, uid) });
     }
+    if (path === 'workshop/batch/unlock' && method === 'POST') {
+      const r = await unlockFarmWorkshopBatchBrew(env.DB, gid, uid, String(body.stationKey || '') || undefined);
+      if (!r.ok) return errResp(r.message, 400);
+      return okResp({ ...r, state: await getFarmWorkshopState(env.DB, gid, uid) });
+    }
+    if (path === 'workshop/batch/start' && method === 'POST') {
+      const r = await startFarmWorkshopBatchBrew(env.DB, gid, uid, body);
+      if (!r.ok) return errResp(r.message, 400);
+      return okResp({ ...r, state: await getFarmWorkshopState(env.DB, gid, uid) });
+    }
+    if (path === 'workshop/batch/continuous/stop' && method === 'POST') {
+      const r = await stopFarmWorkshopContinuousBrewing(env.DB, gid, uid);
+      if (!r.ok) return errResp(r.message, 400);
+      return okResp({ ...r, state: await getFarmWorkshopState(env.DB, gid, uid) });
+    }
     if (path === 'workshop/hire' && method === 'POST') {
       const r = await hireFarmWorkshopWorker(env.DB, gid, uid);
       if (!r.ok) return errResp(r.message, 400);
@@ -124,6 +145,11 @@ export async function handleFsFarmApi(request: Request, env: Env, url: URL): Pro
       const r = await claimFarmWorkshopJob(env.DB, gid, uid, jobId);
       if (!r.ok) return errResp(r.message, 400);
       return okResp({ message: r.message, state: await getFarmWorkshopState(env.DB, gid, uid) });
+    }
+    if (path === 'workshop/claim-all' && method === 'POST') {
+      const r = await claimAllReadyFarmWorkshopJobs(env.DB, gid, uid);
+      if (!r.ok) return errResp(r.message, 400);
+      return okResp({ ...r, state: await getFarmWorkshopState(env.DB, gid, uid) });
     }
     if (path === 'workshop/cancel' && method === 'POST') {
       const jobId = Number(body.jobId);
@@ -144,8 +170,10 @@ export async function handleFsFarmApi(request: Request, env: Env, url: URL): Pro
       if (typeof body.boxCompostSelect === 'boolean') patch.boxCompostSelect = body.boxCompostSelect;
       if (typeof body.boxFertilizeSelect === 'boolean') patch.boxFertilizeSelect = body.boxFertilizeSelect;
       if (typeof body.darkMode === 'boolean') patch.darkMode = body.darkMode;
+      if (typeof body.gigantamaxEnabled === 'boolean') patch.gigantamaxEnabled = body.gigantamaxEnabled;
       if (Object.keys(patch).length === 0) return errResp('没有可保存的设置项');
       const preferences = await saveFarmUserPreferences(env.DB, gid, uid, patch);
+      if (preferences.gigantamaxEnabled === false) await clearFarmGigantamaxProgress(env.DB, gid, uid).catch((e) => console.error('[fsfarm] clear gigantamax progress error', e));
       return okResp({ message: '个人设置已保存', preferences });
     }
     if (path === 'farm' && method === 'GET') {
@@ -166,6 +194,39 @@ export async function handleFsFarmApi(request: Request, env: Env, url: URL): Pro
       return okResp({ ...view, notices, dailyGrant });
     }
     if (path === 'farm/action' && method === 'POST') return await handleFarmAction(env, gid, uid, body, session.name || '');
+    if (path === 'food/eat' && method === 'POST') {
+      const r = await eatFarmFood(env, gid, uid, body.itemId, body.quality);
+      if (!r.ok) return errResp(r.message, 400);
+      const farm = await buildWebFarmView(env, gid, uid, session.name || `成员${uid.slice(-4)}`);
+      return okResp({ message: r.message, effect: r.effect, farm });
+    }
+    if (path === 'market' && method === 'GET') {
+      return okResp(await getFarmMarketState(env, gid, uid, {
+        tab: url.searchParams.get('tab') || 'seniority',
+        kind: url.searchParams.get('kind') || '',
+        q: url.searchParams.get('q') || '',
+      }));
+    }
+    if (path === 'market/create' && method === 'POST') {
+      const r = await createFarmMarketListing(env, gid, uid, body);
+      return r.ok ? okResp({ message: r.message, listingId: r.listingId }) : errResp(r.message, 400);
+    }
+    if (path === 'market/buy' && method === 'POST') {
+      const r = await buyFarmMarketListing(env, gid, uid, body.listingId, body.quantity);
+      return r.ok ? okResp(r) : errResp(r.message, 400);
+    }
+    if (path === 'market/barter' && method === 'POST') {
+      const r = await acceptFarmMarketBarter(env, gid, uid, body.listingId);
+      return r.ok ? okResp(r) : errResp(r.message, 400);
+    }
+    if (path === 'market/cancel' && method === 'POST') {
+      const r = await cancelFarmMarketListing(env.DB, gid, uid, body.listingId);
+      return r.ok ? okResp(r) : errResp(r.message, 400);
+    }
+    if (path === 'market/slogan' && method === 'POST') {
+      const r = await saveFarmMarketSlogan(env, gid, uid, body.slogan);
+      return r.ok ? okResp(r) : errResp(r.message, 400);
+    }
     if (path === 'player/claim' && method === 'POST') {
       const existing = await getFarmPlayer(env.DB, gid, uid).catch(() => null);
       if (existing?.land) return errResp('你已经认领过土地了');
@@ -286,7 +347,10 @@ export async function handleFsFarmApi(request: Request, env: Env, url: URL): Pro
       const visitId = Number(body.visitId);
       const slot = Number(body.slot);
       const action = String(body.action || '');
-      if (!Number.isInteger(slot) || slot < 0 || slot >= 12) return errResp('未知地块');
+      const visitRow = await getFarmVisit(env.DB, visitId);
+      if (!visitRow || visitRow.guild_id !== gid || String(visitRow.visitor_id) !== String(uid)) return errResp('未知地块');
+      const hostLandTech = await getFarmLandTechEffects(env.DB, gid, String(visitRow.owner_id));
+      if (!isFarmSlotAllowed(slot, hostLandTech)) return errResp('未知地块');
       let r: { ok: boolean; message: string; stolen?: number; mineTriggered?: boolean; mineFee?: number };
       if (action === 'water' || action === 'weed') r = await performFarmVisitAction(env, gid, visitId, uid, slot, action);
       else if (action === 'fertilize') {

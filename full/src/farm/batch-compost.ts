@@ -24,7 +24,7 @@ export interface FarmDiamondCompostPreview {
 
 /**
  * 钻石锄头一键沤肥预览：只结算天气/干涸/巨大化，返回当前可一键沤肥的花期/结果期、未受损、尚未沤肥地块。
- * 普通地块按单格计入；只有普通巨大化（四株、非金化、非极巨化）整组计入，组内任一格有生效中的沤肥增益则整组不可用。
+ * 普通地块按单格计入；只有普通巨大化（四株、非金化、非极巨化）整组计入；普通巨大化四格即使已有沤肥增益也可再沤（新双倍基础档覆盖旧增益）。
  * 金巨大化与极巨化禁止沤肥（单株与一键均不可），不会进入可沤肥预览。
  * 倍率按当前后台配置的金锄头档位读取（is_golden=1）。
  */
@@ -71,7 +71,6 @@ export async function getFarmDiamondHoeCompostPreview(env: Env, guildId: string,
     if (group.length !== expectedCount) continue;
     if (!cropMap.get(Number(giant.crop_id))) continue;
     if (group.some((p) => Number(p.crop_id) !== Number(giant.crop_id) || Number(p.weather_destroyed) === 1 || Number(p.dry_withered) === 1 || String(p.stolen_by || '').trim())) continue;
-    if (group.some((p) => hasFarmCompostBuff(buffMap.get(Number(p.slot))))) continue;
     const groupSlots = group.map((p) => Number(p.slot));
     slots.push(...groupSlots);
     giantGroups.push({ giantId, blockKey: String(giant.block_key || ''), slots: groupSlots, bonusPct: doubleBonusPct, multiplierText: getFarmCompostMultiplierText(doubleBonusPct) });
@@ -108,7 +107,7 @@ export async function compostAllEligibleFarmPlots(env: Env, guildId: string, use
   const normalSlots = (preview.slots || []).filter((s) => !giantSlotSet.has(s) && (!selected || selected.has(s)));
   const chosenGroups = giantGroups.filter((g) => !selected || g.slots.some((s) => selected.has(s)));
   if (!normalSlots.length && !chosenGroups.length) {
-    return { ok: false, message: selected ? '所选地块中没有可一键沤肥的作物（需要花期或结果期、未受损且该地块尚未沤肥）。' : '没有可一键沤肥的作物：需要处于花期或结果期、未受损且该地块尚未沤肥。', composted: 0 };
+    return { ok: false, message: selected ? '所选地块中没有可一键沤肥的作物（需要花期或结果期、未受损；普通单格需无沤肥生效，普通巨大化四格可再次沤肥）。' : '没有可一键沤肥的作物：需要处于花期或结果期、未受损；普通单格需无沤肥生效，普通巨大化四格可再次沤肥。', composted: 0 };
   }
   const bonusPct = Math.max(0, Math.trunc(Number(preview.bonusPct) || 0));
   const stmts: D1PreparedStatement[] = [];
@@ -130,9 +129,8 @@ export async function compostAllEligibleFarmPlots(env: Env, guildId: string, use
     const index = stmts.length;
     stmts.push(env.DB
       .prepare(`DELETE FROM farm_plots WHERE guild_id = ? AND user_id = ? AND giant_id = ? AND COALESCE(giant_id, 0) > 0 AND weather_destroyed = 0 AND dry_withered = 0 AND TRIM(COALESCE(stolen_by, '')) = ''
-        AND EXISTS (SELECT 1 FROM farm_giants WHERE id = ? AND guild_id = ? AND user_id = ?)
-        AND NOT EXISTS (SELECT 1 FROM farm_plot_buffs b WHERE b.guild_id = ? AND b.user_id = ? AND b.compost = 1 AND b.slot IN (${g.slots.map(() => '?').join(',')}))`)
-      .bind(guildId, userId, g.giantId, g.giantId, guildId, userId, guildId, userId, ...g.slots));
+        AND EXISTS (SELECT 1 FROM farm_giants WHERE id = ? AND guild_id = ? AND user_id = ?)`)
+      .bind(guildId, userId, g.giantId, g.giantId, guildId, userId));
     const valueRows = g.slots.map(() => 'SELECT ? AS guild_id, ? AS user_id, ? AS slot, ? AS pct, ? AS gold').join(' UNION ALL ');
     const buffBinds: Array<number | string> = [];
     for (const s of g.slots) buffBinds.push(guildId, userId, s, g.bonusPct, 1);
@@ -168,7 +166,7 @@ export async function compostAllEligibleFarmPlots(env: Env, guildId: string, use
       doneGiantGroups += 1;
     }
   }
-  if (composted <= 0) return { ok: false, message: '没有可一键沤肥的作物：目标地块状态已变化或都不符合条件。', composted: 0 };
+  if (composted <= 0) return { ok: false, message: '没有可一键沤肥的作物：目标地块状态已变化或都不符合条件（普通巨大化四格可再次沤肥）。', composted: 0 };
   const giantNote = doneGiantGroups > 0 ? `其中 ${doneGiantGroups} 组巨大化整组清除且不收获，对应 ${tracks.filter((t) => t.kind === 'giant').reduce((sum, t) => sum + (t.kind === 'giant' ? t.slots.length : 0), 0)} 格获得双倍沤肥增益；` : '';
   return {
     ok: true,

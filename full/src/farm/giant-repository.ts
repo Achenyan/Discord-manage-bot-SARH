@@ -4,10 +4,10 @@ export const FARM_GIANT_DEFAULT_PROBABILITY = 5;
 /** 普通/金巨大化采收倍率：触发格最终预估产量 ×4 */
 export const FARM_GIANT_MULTIPLIER = 4;
 
-/** 所有相邻 2×2 四格组合（12 块地按 4 列 × 3 行排列，共 6 组） */
+/** 所有相邻 2×2 四格组合（4 列 × 4 行共 9 组：前6组为原12格的规则，后3组用于土地扩展后的第四行/第四列） */
 export const FARM_GIANT_BLOCKS: Array<{ key: string; slots: number[] }> = (() => {
   const out: Array<{ key: string; slots: number[] }> = [];
-  for (let r = 0; r < 2; r++) {
+  for (let r = 0; r < 3; r++) {
     for (let c = 0; c < 3; c++) {
       const slots = [r * 4 + c, r * 4 + c + 1, (r + 1) * 4 + c, (r + 1) * 4 + c + 1];
       out.push({ key: slots.join(','), slots });

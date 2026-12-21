@@ -1,6 +1,9 @@
 /* 综合管理前端 · FS农场配置区块：农场作坊（工作站/配方/概率/耗时/玩家雇工数量）。 */
 function fwOptions(list, value) {
-  return (list || []).map((x) => `<option value="${esc(x.key)}"${x.key === value ? ' selected' : ''}>${esc(x.name)}</option>`).join('');
+  const rows = [...(list || [])];
+  // 当前值不在后端枚举里时保留原值，避免浏览器自动回退到第一项后保存把配方原料静默改掉。
+  if (value && !rows.some((x) => String(x.key) === String(value))) rows.unshift({ key: String(value), name: `${String(value)}（当前值，未在选项列表）` });
+  return rows.map((x) => `<option value="${esc(x.key)}"${String(x.key) === String(value) ? ' selected' : ''}>${esc(x.name)}</option>`).join('');
 }
 async function loadFarmWorkshopAdmin(useCurrent = false) {
   const box = document.getElementById('farm-workshop-admin');

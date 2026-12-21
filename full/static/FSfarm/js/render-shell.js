@@ -5,6 +5,7 @@ import { renderShop } from './render-shop.js';
 import { renderVisit } from './render-visit.js';
 import { renderTechTree } from './tech-tree.js';
 import { renderWorkshop } from './workshop.js';
+import { renderMarket } from './market.js';
 import { PREFERENCE_KEYS, PREFERENCE_TITLE_UI, state } from './state.js';
 import { applyCurrentBackground, applyCurrentTheme } from './theme.js';
 import { $, $$, esc } from './ui-base.js';
@@ -26,13 +27,22 @@ export function setBusy(value) {
 
 export function renderTop() {
   const p = state.farm?.player;
-  const weather = state.farm?.weather || state.bootstrap?.weather;
   const chips = [];
   if (p) {
     chips.push(`<span class="stat-chip">${esc(t('top.seniority'))} <strong>${esc(p.seniority)}</strong></span>`);
     chips.push(`<span class="stat-chip">${esc(t('top.chickenShit'))} <strong>${esc(p.chickenShit)}</strong> ${esc(t('top.jin'))}</span>`);
+    const renderTaxChip = (shortLabel, tooltipTitle, tax) => {
+      const day = Number(tax?.day) || 0;
+      const week = Number(tax?.week) || 0;
+      const dayRate = Math.round((Number(tax?.dayRate) || 0) * 100) / 100;
+      const weekRate = Math.round((Number(tax?.weekRate) || 0) * 100) / 100;
+      const currentRate = tax?.configured ? Math.round((Number(tax?.effectiveRate) || 0) * 100) / 100 : 0;
+      const tip = `${tooltipTitle}：\n当前累计日/周收益：${day}/${week}，下一日/周收益边际：${dayRate}%/${weekRate}%`;
+      return `<span class="stat-chip tax-chip" title="${esc(tip)}"><strong>${esc(shortLabel)}/${currentRate}%</strong></span>`;
+    };
+    chips.push(renderTaxChip('农', '农业', state.farm?.tax));
+    chips.push(renderTaxChip('工', '工业', state.farm?.vatTax));
   }
-  if (weather) chips.push(`<span class="stat-chip">${esc(t('top.weather'))} <strong>${esc(weather.name)}</strong></span>`);
   if (p?.titles?.length) chips.push(`<span class="stat-chip">${esc(t('top.title'))} <strong>${esc(p.titles[p.titles.length - 1])}</strong></span>`);
   $('#topStats').innerHTML = chips.join('');
 }
@@ -63,7 +73,7 @@ export function renderPlayerSelect() {
 }
 
 export function renderViewVisibility() {
-  for (const name of ['farm', 'shop', 'visit', 'techtree', 'workshop', 'reland', 'settings']) {
+  for (const name of ['farm', 'shop', 'visit', 'techtree', 'workshop', 'market', 'reland', 'settings']) {
     const section = $(`#view-${name}`);
     if (section) section.hidden = state.view !== name;
   }
@@ -85,6 +95,7 @@ export function renderAll() {
   else if (state.view === 'visit') renderVisit();
   else if (state.view === 'techtree') renderTechTree();
   else if (state.view === 'workshop') renderWorkshop();
+  else if (state.view === 'market') renderMarket();
   else if (state.view === 'reland') renderReland();
   else if (state.view === 'settings') renderSettings();
 }

@@ -8,6 +8,7 @@ export function detailTextBlock(p) {
   if (p.dry) parts.push(`<span class="badge badge-danger">${esc(t('farm.badges.dry'))}</span>`);
   if (p.weedCount > 0) parts.push(`<span class="badge badge-good">${esc(t('farm.badges.weed', { pct: p.weedBonusPct ?? 0, auto: p.weedAuto ? t('farm.badges.weedAuto') : '' }))}</span>`);
   if (p.fertPct > 0) parts.push(`<span class="badge badge-good">${esc(t('farm.badges.fertilizer', { pct: p.fertPct }))}</span>`);
+  if (p.fertPct < 0) parts.push(`<span class="badge badge-danger">肥料加成 ${p.fertPct}%</span>`);
   const weatherMult = Number(p.weatherMult);
   if (p.weatherMult !== null && p.weatherMult !== undefined && Number.isFinite(weatherMult) && Math.abs(weatherMult - 1) > 0.0001) {
     parts.push(`<span class="badge badge-warn">${esc(t('farm.badges.weather', { mult: fmtNum(weatherMult, 3) }))}</span>`);
@@ -80,12 +81,29 @@ function mutationHerbicideBlockHtml(p, isGiant = false) {
   </div>`;
 }
 
+function mutationKoujiaoBlockHtml(p, isGiant = false) {
+  if (!p.mutationKoujiaoEligible) return '';
+  const owned = Math.max(0, Number(p.mutationKoujiaoQty) || 0);
+  const destination = isGiant ? '普通巨大化' : '该作物';
+  const prop = p.mutationKoujiaoPropName || '变异道具';
+  const qty = Number(p.mutationKoujiaoQuantity) || 0;
+  const disabled = owned <= 0;
+  const hint = t('farm.detail.mutationKoujiaoHint', { destination, prop, qty, owned });
+  return `<div class="detail-block">
+    <h4>${esc(t('farm.detail.mutationKoujiaoTitle'))}</h4>
+    <p class="detail-line muted">${esc(hint)}</p>
+    ${disabled ? `<p class="detail-line gigantamax-missing">${esc(t('farm.detail.mutationKoujiaoNoStock', { owned }))}</p>` : ''}
+    <div class="btn-row"><button class="btn btn-sm" type="button" data-action="mutation_koujiao" ${disabled ? 'disabled' : ''} title="${esc(hint)}">${esc(t('farm.detail.mutationKoujiaoButton'))}</button></div>
+  </div>`;
+}
+
 export function renderFarmDetail() {
   const box = $('#farmDetail');
   if (!state.farm || !state.farm.player.land) { box.innerHTML = ''; return; }
   const slot = state.selectedSlot;
   const offline = !!state.farm.player.offlineMode;
-  if (slot == null || !state.farm.plots[slot]) {
+  const selectedPlot = slot == null ? null : (state.farm.plots || []).find((p) => p && Number(p.slot) === Number(slot));
+  if (slot == null || !selectedPlot) {
     const land = state.farm.land;
     const landOps = land.autoWeed ? t('farm.detail.opsAutoWeed') : t('farm.detail.opsDefault');
     box.innerHTML = `
@@ -105,7 +123,7 @@ export function renderFarmDetail() {
       </div>`;
     return;
   }
-  const p = state.farm.plots[slot];
+  const p = selectedPlot;
   const player = state.farm.player;
   if (p.empty) {
     if (offline) {
@@ -116,6 +134,7 @@ export function renderFarmDetail() {
       return;
     }
     const seedButtons = (state.bootstrap?.crops || [])
+      .filter((crop) => p.area === 'flowerbed' || !crop.ornamental)
       .map((crop, index) => ({ crop, index, qty: Number(player.seeds?.[crop.id] || 0) }))
       .sort((a, b) => (Number(b.qty > 0) - Number(a.qty > 0)) || (a.index - b.index))
       .map(({ crop, qty }) => {
@@ -162,6 +181,7 @@ export function renderFarmDetail() {
       ${gold ? `<div class="detail-line muted">${esc(t('farm.detail.goldGiantDropHint'))}</div>` : ''}
       ${giantCompostLine}
       ${mutationHerbicideBlockHtml(p, true)}
+      ${mutationKoujiaoBlockHtml(p, true)}
       ${offline ? `<p class="detail-line offline-readonly">${esc(t('farm.offline.readOnly'))}</p>` : `<div class="btn-row">${p.canHarvest ? iconButton({ action: 'harvest', icon: detailFruitIcon(p), title: t(gold ? 'farm.detail.harvestGoldGiant' : 'farm.detail.harvestGiant', { crop: p.cropName }), primary: true }) : ''}${!gold && p.canCompost ? compostActionButtons(player, true) : ''}</div>`}`;
     return;
   }
@@ -204,7 +224,7 @@ export function renderFarmDetail() {
   const mineItem = (state.bootstrap?.shopItems || []).find((it) => it.toolKind === 'POTATO_MINE');
   const mineItemId = mineItem ? String(mineItem.id) : '';
   const mineQty = mineItemId ? Number(player.tools?.[mineItemId] ?? 0) : 0;
-  const canPlaceMine = !!mineItem && mineQty > 0 && !offline && !p.isGiant && !p.blocked && !p.potatoMine;
+  const canPlaceMine = !!mineItem && mineQty > 0 && !offline && !p.isGiant && !p.blocked && !p.potatoMine && Number(p.slot) < 100;
   const landGrowthNote = state.farm.land.fertilizerNote || '';
   const ferts = Object.entries(player.tools || {}).filter(([, n]) => n > 0).map(([itemId, qty]) => {
     const item = state.bootstrap?.shopItems?.find((i) => i.id === itemId);
@@ -218,7 +238,7 @@ export function renderFarmDetail() {
     <div class="progress-track"><div class="progress-fill" style="width:${progress}%"></div></div>
     <div class="detail-line muted">${esc(nextText)}</div>
     <div class="detail-line">${esc(t('farm.detail.estimatedPrefix'))}<strong class="yield-amount"><img class="inline-fruit-icon" src="${esc(detailFruitIcon(p))}" alt="${esc(p.cropName)}" title="${esc(p.cropName)}" />×${esc(p.estimatedYield)}</strong></div>
-    <div class="detail-line">${esc(t('farm.detail.potatoMineLine', { value: p.potatoMine ? t('farm.detail.potatoMineYes') : t('farm.detail.potatoMineNo') }))}</div>
+    ${Number(p.slot) < 100 ? `<div class="detail-line">${esc(t('farm.detail.potatoMineLine', { value: p.potatoMine ? t('farm.detail.potatoMineYes') : t('farm.detail.potatoMineNo') }))}</div>` : ''}
     ${p.canCompost ? `<div class="detail-line">${esc(compostChoiceText(player, !!p.isGiant))}</div>` : ''}
     <div class="detail-line muted">${esc(t('farm.detail.yieldNote'))}</div>
     ${offline ? `<div class="detail-block">
@@ -229,5 +249,5 @@ export function renderFarmDetail() {
       <div class="btn-row">${actions.join('') || `<span class="muted small">${esc(t('farm.detail.noActions'))}</span>`}</div>
     </div>
     ${canPlaceMine ? `<div class="detail-block"><div class="btn-row"><button class="btn btn-sm" type="button" data-action="place_mine" title="${esc(t('farm.detail.placeMineTitle'))}"><img class="inline-fruit-icon" src="${esc(uiIcons().potatoMine)}" alt="" /><span>${esc(t('farm.detail.placeMineLabel'))}</span></button></div></div>` : ''}
-    ${mutationHerbicideBlockHtml(p, false)}${gmaxRecipeHtml}${(!gmaxNextId && p.canFertilizeBase) ? `<div class="detail-block"><h4>${esc(t('farm.detail.fertilizerTitle'))}</h4>${landGrowthNote ? `<p class="detail-line muted">${esc(landGrowthNote)}</p>` : ''}<div class="btn-row">${ferts || `<span class="muted small">${esc(t('farm.detail.noFertilizer'))}</span>`}</div></div>` : ''}`}`;
+    ${mutationHerbicideBlockHtml(p, false)}${mutationKoujiaoBlockHtml(p, false)}${gmaxRecipeHtml}${(!gmaxNextId && p.canFertilizeBase) ? `<div class="detail-block"><h4>${esc(t('farm.detail.fertilizerTitle'))}</h4>${landGrowthNote ? `<p class="detail-line muted">${esc(landGrowthNote)}</p>` : ''}<div class="btn-row">${ferts || `<span class="muted small">${esc(t('farm.detail.noFertilizer'))}</span>`}</div></div>` : ''}`}`;
 }

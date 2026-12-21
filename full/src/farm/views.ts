@@ -13,9 +13,9 @@ import { FarmCrop, getFarmCrop, listFarmCrops } from './crops';
 import { fertEffectText } from './fertilizer';
 import { FARM_LANDS, FARM_SOIL_COLOR, FarmLandDef, FarmLandKey, FarmPlayer, farmImageUrl, getFarmFertilizerGrowthMinutes, getFarmLand, getFarmPlayer } from './foundation';
 import { FARM_GIANT_MULTIPLIER, getFarmGiantById, listFarmGiants, processFarmGiantCandidates } from './giants';
-import { FARM_SLOT_COUNT, FARM_STAGE_LABEL, FarmPlot, FarmPlotBuff, getFarmCompostBonusPct, getFarmCompostMultiplierText, getFarmEffectiveWeedCount, getFarmGrowthForPlot, getFarmHarvestAmount, getFarmPlotGrowthArgs, getFarmPlotLandForCrop, getFarmStageEmoji, hasFarmCompostBuff, parseFarmWaterTimes } from './growth';
+import { FARM_SLOT_COUNT, FARM_STAGE_LABEL, FarmPlot, FarmPlotBuff, getFarmCompostBonusPct, getFarmCompostMultiplierText, getFarmEffectiveWeedCount, getFarmGrowthForPlot, getFarmHarvestAmount, getFarmPlotEffectiveWeedMask, getFarmPlotGrowthArgs, getFarmPlotLandForCrop, getFarmStageEmoji, hasFarmCompostBuff } from './growth';
 import { getFarmPlot, getFarmPlotBuff, listFarmInventory, listFarmPlotBuffs, listFarmPlots } from './plot-repository';
-import { getFarmPropCropConfig, getFarmPlotPropSnapshot } from './prop-mutations';
+import { FARM_KOUJIAO_SAKE_TOOL_KIND, getFarmKoujiaoMutationQuantity, getFarmPropCropConfig, getFarmPlotPropSnapshot } from './prop-mutations';
 import { listFarmSeeds } from './plots';
 import { hasFarmToolKind, listOwnedFarmToolKinds } from './tool-ownership';
 import { OwnedFarmFertilizer, getFarmGigantamaxNextFertilizer, listOwnedFertilizers } from './tool-inventory';
@@ -24,6 +24,8 @@ import { FARM_WEATHER_DEFAULT_ROTATION_MINUTES, FarmWeatherInfo, buildFarmWeathe
 import { getFarmCropRegistryByName } from './crop-registry';
 import { FARM_LONG_TERM_MAX_HARVESTS, applyFarmLongTermYield, getFarmLongTermHarvestCount, getFarmLongTermYieldPercent, isFarmLongTermEligiblePlot } from './long-term-crops';
 import { getFarmTechTreeEffectTotals } from './tech-effects';
+import { FARM_FLOWERBED_LAND, getFarmLandTechEffects, isFlowerbedSlot } from './land-tech';
+import { getFarmCropFruitName, getFarmFertilizableStageLimit, getFarmOrnamentalHarvestKind, isFarmHarvestableStage, isFarmOrnamentalCrop, isFarmTerminalStage } from './ornamental';
 /** 土地效果文案（待填） */
 
 /** 首次进入：认领土地预览界面（点土地按钮切换预览图） */
@@ -110,9 +112,12 @@ export async function buildFarmView(
     if (Number(g.is_gigantamax) === 1) gigantamaxIds.add(Number(g.id));
   }
   const actualNextWeather = weatherInfo?.nextWeather || getFarmWeatherDef('cloudy');
+  const landTechForWeather = await getFarmLandTechEffects(env.DB, guildId, userId);
   const weatherLine = buildFarmWeatherDetailLine(
     { weather: weatherDef, nextWeather: actualNextWeather, nextSwitchAt: Number(weatherInfo?.nextSwitchAt ?? now), rotationMinutes: Number(weatherInfo?.rotationMinutes ?? FARM_WEATHER_DEFAULT_ROTATION_MINUTES) },
     ownedToolKinds.has('RADIO'),
+    Math.random,
+    landTechForWeather.radioErrorReductionPct,
   );
   const lines: string[] = [
     weatherLine,
@@ -145,11 +150,18 @@ export async function buildFarmView(
         const g = getFarmGrowthForPlot(c, p, now, land);
         const em = getFarmStageEmoji(c, g.stage);
         text += `${em ? em + ' ' : ''}${c.name} · ${FARM_STAGE_LABEL[g.stage]}${g.dry ? ' · 干涸' : ''}`;
-        if (g.stage === 'fruiting') {
+        if (isFarmHarvestableStage(c, g.stageIndex)) {
           let amount = plotHarvest(c,land,p,buffMap.get(slot));
           if (isFarmLongTermEligiblePlot(c, p)) amount = applyFarmLongTermYield(amount, getFarmLongTermHarvestCount(p));
           const fe = getFarmFruitEmoji(c);
-          text += ` · 可采收（${fe ? `${fe} ×${amount}` : `${amount} 个`}）`;
+          if (isFarmOrnamentalCrop(c)) {
+            const kind = getFarmOrnamentalHarvestKind(c, g.stageIndex);
+            if (kind === 'bouquet') text += ` · 可采收（${getFarmCropFruitName(c)} ×${amount}）`;
+            else if (kind === 'seeds') text += ` · 可采收（${c.name}种子 ×${amount * 2}）`;
+            else if (kind === 'rotten') text += ` · 可采收（腐烂花朵 ×1）`;
+          } else {
+            text += ` · 可采收（${fe ? `${fe} ×${amount}` : `${amount} 个`}）`;
+          }
         }
       }
     }
@@ -194,7 +206,7 @@ export async function buildFarmView(
           } else {
             const g = getFarmGrowthForPlot(c, p, now, land);
             label = `${slot + 1}号地 · ${c.name} ${FARM_STAGE_LABEL[g.stage]}`;
-            if (g.stage === 'fruiting') style = 3;
+            if (isFarmHarvestableStage(c, g.stageIndex)) style = 3;
           }
         } else {
           label = `${slot + 1}号地 · 未知`;
@@ -220,8 +232,8 @@ export async function buildFarmView(
       continue;
     }
     const g = getFarmGrowthForPlot(c, p, now, land);
-    if (g.stage === 'fruiting') harvestableCount++;
-    if (g.stageIndex >= 2 && !hasFarmCompostBuff(buffMap.get(Number(p.slot)))) compostableCount++;
+    if (isFarmHarvestableStage(c, g.stageIndex)) harvestableCount++;
+    if ((isFarmOrnamentalCrop(c) ? (g.stage === 'flowering' || g.stage === 'fruiting') : g.stageIndex >= 2) && !hasFarmCompostBuff(buffMap.get(Number(p.slot)))) compostableCount++;
   }
   const emptyPlotCount = Math.max(0, FARM_SLOT_COUNT - plots.length);
   const clearableCount = plots.filter((p) => Number(p.weather_destroyed) === 1 || Number(p.dry_withered) === 1 || !!String(p.stolen_by || '').trim()).length;
@@ -255,23 +267,27 @@ export async function buildFarmView(
 
 /** 点空地块：选择要种植的作物（种植后默认幼苗期；若该地块翻地沤肥生效中，按记录的倍率预览下一棵产量） */
 export async function buildFarmCropPicker(env: Env, slot: number, crops: FarmCrop[], land: FarmLandDef = FARM_LANDS[0], compostState: boolean | Pick<FarmPlotBuff, 'compost' | 'compost_bonus_pct'> | null = false, seedCounts: Map<number, number> = new Map(), userId = ''): Promise<{ embeds: any[]; components: any[] }> {
-  const enabled = crops.filter((c) => Number(c.enabled) === 1);
+  const flowerbed = isFlowerbedSlot(slot);
+  const pickerLand = flowerbed ? FARM_FLOWERBED_LAND : land;
+  const enabled = crops.filter((c) => Number(c.enabled) === 1 && (flowerbed || !isFarmOrnamentalCrop(c)));
   const techTotals = userId && enabled.length ? await getFarmTechTreeEffectTotals(env.DB, String(crops[0]?.guild_id || env.GUILD_ID || ''), userId) : null;
   const compostPct = typeof compostState === 'boolean'
     ? (compostState ? 100 : 0)
     : getFarmCompostBonusPct(compostState);
   const compostActive = typeof compostState === 'boolean' ? compostState : hasFarmCompostBuff(compostState);
-  const lines = [`第 ${slot + 1} 号地 · 选择要种植的作物（种下后为幼苗期）`, `当前土地：${land.name}（${land.effectText}）`];
+  const lines = [`第 ${slot + 1} 号地 · 选择要种植的作物（普通作物种下后为幼苗期；观赏作物从种子期开始）`, `当前土地：${pickerLand.name}（${pickerLand.effectText}）`];
   if (compostActive) lines.push(`这块地已翻地沤肥：下一棵作物产量${getFarmCompostMultiplierText(compostPct)}，直到采收完成`);
   lines.push('种植需要消耗 1 粒对应种子（每粒种子只能种一次，采收后土地变为空地、不返还种子）；种子可在 /供销社 购买。');
   if (!enabled.length) lines.push('暂无已启用的作物，请先到后台 FS农场 配置。');
-  const speed = land.growthSpeedMultiplier > 0 ? land.growthSpeedMultiplier : 1;
+  const speed = pickerLand.growthSpeedMultiplier > 0 ? pickerLand.growthSpeedMultiplier : 1;
   const fmtMin = (m: number) => { const v = Number(m) || 0; if (!(v > 0)) return '未配置'; const eff = Math.round((v / speed) * 100) / 100; return `${eff} 分钟`; };
   enabled.forEach((c, i) => {
-    const t = [c.grow_seedling_minutes, c.grow_growing_minutes, c.grow_flowering_minutes].map(fmtMin).join(' → ');
+    const t = (isFarmOrnamentalCrop(c)
+      ? [c.grow_seed_minutes, c.grow_seedling_minutes, c.grow_growing_minutes, c.grow_flowering_minutes, c.grow_wither_minutes]
+      : [c.grow_seedling_minutes, c.grow_growing_minutes, c.grow_flowering_minutes]).map(fmtMin).join(' → ');
     const fe = getFarmFruitEmoji(c);
     const techYieldPct = techTotals?.byCrop[getFarmCropRegistryByName(c.name)?.key || '']?.yieldPct || 0;
-    const amount = getFarmHarvestAmount(c, land, { weedCount: getFarmEffectiveWeedCount(land, 0), compost: compostActive, compostBonusPct: compostActive ? compostPct : undefined, techYieldPct });
+    const amount = getFarmHarvestAmount(c, pickerLand, { weedCount: getFarmEffectiveWeedCount(pickerLand, 0), compost: compostActive, compostBonusPct: compostActive ? compostPct : undefined, techYieldPct });
     const have = Number(seedCounts.get(Number(c.id)) || 0);
     lines.push(`${i + 1}. ${c.emoji ? c.emoji + ' ' : ''}${c.name} — ${t} · 采收 ${fe ? fe + ' ' : ''}×${amount} · 种子 ${have} 粒`);
   });
@@ -311,12 +327,12 @@ export async function buildFarmPlantView(env: Env, guildId: string, userId: stri
   if (Number(plot.giant_id) > 0) return await buildFarmGiantPlantView(env, guildId, userId, slot, land, plot, crop);
   if (Number(plot.weather_destroyed) === 1) return null;
   if (Number(plot.dry_withered) === 1) return null;
-  const waterTimes = parseFarmWaterTimes(plot.water_times);
+  const waterTimes = getFarmPlotGrowthArgs(plot, land).opts.waterTimes;
   const plotLand = getFarmPlotLandForCrop(plot, land);
   const weedBonusPct = parseFarmPlotLandSnapshot(plot.land_snapshot).weedBonusPct ?? 10;
   const g = getFarmGrowthForPlot(crop, plot, now, land);
-  const weedMask = Math.max(0, Math.trunc(Number(plot.weed_mask) || 0));
-  const weedCount = getFarmEffectiveWeedCount(plotLand, weedMask);
+  const weedMask = getFarmPlotEffectiveWeedMask(plot, plot.weed_mask);
+  const weedCount = getFarmEffectiveWeedCount(plotLand, plot.weed_mask, plot);
   const compostPct = getFarmCompostBonusPct(buff);
   const hasCompost = hasFarmCompostBuff(buff);
   const mutationPropId = Number(plot.mutation_prop_id) || 0;
@@ -328,19 +344,21 @@ export async function buildFarmPlantView(env: Env, guildId: string, userId: stri
   const preview = longTermEligible ? applyFarmLongTermYield(previewBase, longTermCount) : previewBase;
   const mutationPropMeta = mutated ? await getPropById(env.DB, guildId, mutationPropId).catch(() => null) : null;
   const mutationPropName = mutationPropMeta?.name || '变异道具';
-  const propCropConfig = !offlineActive && g.stageIndex >= 3 && !mutated
+  const propCropConfig = !offlineActive && !isFarmOrnamentalCrop(crop) && !mutated
     ? await getFarmPropCropConfig(env.DB, guildId, Number(crop.id)).catch(() => null)
     : null;
-  const canUseMutationHerbicide = !offlineActive && !mutated && g.stageIndex >= 3 && !!propCropConfig && propCropConfig.trigger_type === 'tool' && propCropConfig.trigger_value === 'herbicide';
-  const fertPct = Math.max(0, Math.trunc(Number(plot.fert_yield_pct) || 0));
+  const canUseMutationHerbicide = !offlineActive && !isFarmOrnamentalCrop(crop) && !mutated && g.stageIndex >= 3 && !!propCropConfig && propCropConfig.trigger_type === 'tool' && propCropConfig.trigger_value === 'herbicide';
+  const canUseMutationKoujiao = !offlineActive && !isFarmOrnamentalCrop(crop) && !mutated && !!propCropConfig && Number(propCropConfig.prop_id) > 0;
+  const fertPct = Math.trunc(Number(plot.fert_yield_pct) || 0);
   const fertMask = Math.max(0, Math.trunc(Number(plot.fert_mask) || 0));
-  const fertUsedThisStage = g.stageIndex < 3 && !!(fertMask & (1 << g.stageIndex));
+  const fertLimit = getFarmFertilizableStageLimit(crop);
+  const fertUsedThisStage = g.stageIndex < fertLimit && !!(fertMask & (1 << g.stageIndex));
   const gmaxNextId = !offlineActive ? await getFarmGigantamaxNextFertilizer(env, guildId, userId, slot) : null;
-  const ownedFerts = (g.stageIndex < 3 || gmaxNextId) ? await listOwnedFertilizers(env, guildId, userId).catch(() => [] as OwnedFarmFertilizer[]) : [];
-  const canFert = !offlineActive && ((g.stageIndex < 3 && !fertUsedThisStage && ownedFerts.length > 0) || gmaxNextId != null);
-  const canHarvest = !offlineActive && g.stageIndex >= 3;
-  const canWeed = !offlineActive && !plotLand.autoWeed && g.stageIndex < 3 && !(weedMask & (1 << g.stageIndex));
-  const canWater = !offlineActive && plotLand.needsWater && g.stageIndex < 3 && waterTimes[g.stageIndex] == null;
+  const ownedFerts = (g.stageIndex < fertLimit || gmaxNextId) ? await listOwnedFertilizers(env, guildId, userId).catch(() => [] as OwnedFarmFertilizer[]) : [];
+  const canFert = !offlineActive && ((g.stageIndex < fertLimit && !fertUsedThisStage && ownedFerts.length > 0) || gmaxNextId != null);
+  const canHarvest = !offlineActive && isFarmHarvestableStage(crop, g.stageIndex);
+  const canWeed = !offlineActive && !plotLand.autoWeed && g.stageIndex < fertLimit && !(weedMask & (1 << g.stageIndex));
+  const canWater = !offlineActive && plotLand.needsWater && g.stageIndex < fertLimit && waterTimes[g.stageIndex] == null;
   const canCompost = !offlineActive && (g.stage === 'flowering' || g.stage === 'fruiting') && !hasCompost;
   let hasGoldenHoe = false;
   let hasDiamondHoe = false;
@@ -362,7 +380,7 @@ export async function buildFarmPlantView(env: Env, guildId: string, userId: stri
 
   const lines: string[] = [];
   if (offlineActive) lines.push('离线模式：已开启 · 作物暂停生长，田地操作暂停，关闭后恢复。');
-  lines.push(`当前状态：${FARM_STAGE_LABEL[g.stage]}${g.dry ? ` · 干涸（生长速度 ${getFarmPlotGrowthArgs(plot, land).dryRatePct}%）` : ''}${weedCount ? ` · 除草加成 +${Math.round(weedCount * weedBonusPct * 100) / 100}%${plotLand.autoWeed ? '（红土地自动满额）' : ''}` : ''}${fertPct ? ` · 肥料加成 +${fertPct}%` : ''}${hasCompost ? ` · 翻地沤肥：本次产量${getFarmCompostMultiplierText(compostPct)}` : ''}${fertUsedThisStage ? ' · 本阶段已施肥' : ''}`);
+  lines.push(`当前状态：${FARM_STAGE_LABEL[g.stage]}${g.dry ? ` · 干涸（生长速度 ${getFarmPlotGrowthArgs(plot, land).dryRatePct}%）` : ''}${weedCount ? ` · 除草加成 +${Math.round(weedCount * weedBonusPct * 100) / 100}%${plotLand.autoWeed ? '（红土地自动满额）' : ''}` : ''}${fertPct ? ` · 肥料加成 ${fertPct > 0 ? '+' : ''}${fertPct}%` : ''}${hasCompost ? ` · 翻地沤肥：本次产量${getFarmCompostMultiplierText(compostPct)}` : ''}${fertUsedThisStage ? ' · 本阶段已施肥' : ''}`);
   if (longTermEligible) {
     const currentPct = getFarmLongTermYieldPercent(longTermCount);
     const remaining = Math.max(0, FARM_LONG_TERM_MAX_HARVESTS - longTermCount);
@@ -371,13 +389,21 @@ export async function buildFarmPlantView(env: Env, guildId: string, userId: stri
     lines.push(`长期作物：累计已收获 ${longTermCount} 次 · 剩余可收 ${remaining} 次（含本次）· 当前产量倍率 ${currentPct}% · 下次产量 ${nextPct}%${lastHarvest ? '（本次为最后一次，收获后清地）' : ''}`);
   }
   const fruitEmoji = getFarmFruitEmoji(crop);
-  lines.push(mutated
-    ? `道具化变异：预计获得 道具「${mutationPropName}」×${mutationQuantity}（数量已按变异瞬间最终产量锁定）`
-    : `预计采收：${fruitEmoji ? fruitEmoji + ' ' : ''}×${preview}`);
+  const ornKind = getFarmOrnamentalHarvestKind(crop, g.stageIndex);
+  if (isFarmOrnamentalCrop(crop)) {
+    if (ornKind === 'bouquet') lines.push(`预计采收：${getFarmCropFruitName(crop)} ×${preview}`);
+    else if (ornKind === 'seeds') lines.push(`预计采收：${crop.name}种子 ×${preview * 2}`);
+    else if (ornKind === 'rotten') lines.push('预计采收：腐烂花朵 ×1');
+    else lines.push(`预计采收：暂无（当前${FARM_STAGE_LABEL[g.stage]}）`);
+  } else {
+    lines.push(mutated
+      ? `道具化变异：预计获得 道具「${mutationPropName}」×${mutationQuantity}（数量已按变异瞬间最终产量锁定）`
+      : `预计采收：${fruitEmoji ? fruitEmoji + ' ' : ''}×${preview}`);
+  }
   if (g.nextAtMs != null) {
     const mins = Math.max(1, Math.ceil(g.remainMs / 60000));
     lines.push(`生长到下一阶段：**${mins}** 分钟`);
-  } else if (g.stage !== 'fruiting') {
+  } else if (!isFarmTerminalStage(crop, g.stageIndex)) {
     lines.push('生长到下一阶段：未配置');
   }
   lines.push(`是否埋雷：${potatoMine ? '是' : '否'}`);
@@ -390,9 +416,14 @@ export async function buildFarmPlantView(env: Env, guildId: string, userId: stri
     actionButtons.push(btn);
   };
   if (canHarvest) {
-    addAction('harvest', '采收', mutated
-      ? `采收 · 获得 道具「${mutationPropName}」×${mutationQuantity}`
-      : `采收 · 收获 ${fruitEmoji ? fruitEmoji + ' ' : ''}×${preview}`, getFarmFruitEmojiObject(crop));
+    if (isFarmOrnamentalCrop(crop)) {
+      const rewardText = ornKind === 'bouquet' ? `${getFarmCropFruitName(crop)} ×${preview}` : ornKind === 'seeds' ? `${crop.name}种子 ×${preview * 2}` : '腐烂花朵 ×1';
+      addAction('harvest', '采收', `采收 · 获得 ${rewardText}`, null);
+    } else {
+      addAction('harvest', '采收', mutated
+        ? `采收 · 获得 道具「${mutationPropName}」×${mutationQuantity}`
+        : `采收 · 收获 ${fruitEmoji ? fruitEmoji + ' ' : ''}×${preview}`, getFarmFruitEmojiObject(crop));
+    }
   }
   if (!offlineActive) addAction('uproot', '铲除植物', `${FARM_TOOL_EMOJI.shovel.tag} 铲除植物 · 恢复这块地`, { id: FARM_TOOL_EMOJI.shovel.id, name: FARM_TOOL_EMOJI.shovel.name });
   if (canWeed) addAction('weed', '除草', `${FARM_TOOL_EMOJI.gloves.tag} 除草 · 增加最终产量${weedBonusPct}%`, { id: FARM_TOOL_EMOJI.gloves.id, name: FARM_TOOL_EMOJI.gloves.name });
@@ -435,6 +466,17 @@ export async function buildFarmPlantView(env: Env, guildId: string, userId: stri
       addAction('mutation_herbicide', '使用除草剂变异', '使用除草剂变异（除草剂不足：需要1个，可在供销社购买）', null, true);
     }
   }
+  if (canUseMutationKoujiao && propCropConfig) {
+    const kouPropMeta = await getPropById(env.DB, guildId, Number(propCropConfig.prop_id)).catch(() => null);
+    const kouPropName = kouPropMeta?.name || '变异道具';
+    const kouQuantity = getFarmKoujiaoMutationQuantity(previewBase);
+    const hasKoujiao = await hasFarmToolKind(env, guildId, userId, FARM_KOUJIAO_SAKE_TOOL_KIND).catch(() => false);
+    if (hasKoujiao) {
+      addAction('mutation_koujiao', '使用玖弦口嚼酒', `使用玖弦口嚼酒 · 消耗1个，立即道具化并使当刻产量+50%，预计获得 道具「${kouPropName}」×${kouQuantity}`);
+    } else {
+      addAction('mutation_koujiao', '使用玖弦口嚼酒', '使用玖弦口嚼酒（玖弦口嚼酒不足：需要1个，由酿酒桶产出）', null, true);
+    }
+  }
 
   const components: any[] = [];
   if (actionButtons.length) components.push({ type: 1, components: actionButtons });
@@ -458,7 +500,7 @@ export async function buildDiamondCompostConfirmView(env: Env, guildId: string, 
   const slots = preview.slots || [];
   if (!slots.length) {
     return {
-      embeds: [{ title: '一键沤肥 · 钻石锄头', description: '当前没有可一键沤肥的作物：\n需要处于花期或结果期、未巨大化、未受损（未枯死/未被摧毁/未被偷光），且该地块尚未沤肥。\n已有沤肥增益的地块、巨大化/极巨化作物的地块不会自动覆盖。', color: FARM_SOIL_COLOR }],
+      embeds: [{ title: '一键沤肥 · 钻石锄头', description: '当前没有可一键沤肥的作物：\n需要处于花期或结果期的普通作物（已有沤肥增益的普通单格不可用），或四格完整同种的普通巨大化整组（金巨大化/极巨化不可用）。', color: FARM_SOIL_COLOR }],
       components: [{ type: 1, components: [backBtn] }],
     };
   }
@@ -466,7 +508,7 @@ export async function buildDiamondCompostConfirmView(env: Env, guildId: string, 
     '钻石锄头：拥有后可一键把符合条件的自有作物翻地沤肥；使用前需要二次确认，钻石锄头不消耗。',
     '',
     `本次将一键沤肥：**${slots.length} 块地**（${slots.map((s) => `${s + 1}号地`).join('、')}）。`,
-    '符合条件：正在花期或结果期、未巨大化、未受损（未枯死/未被摧毁/未被偷光），且这些地块当前都没有沤肥增益。',
+    '符合条件：正在花期或结果期的普通作物（已有沤肥增益的普通单格除外），或四格完整同种的普通巨大化整组（已有沤肥增益也可再次沤肥并覆盖）。',
     `沤肥倍率：与金锄头一致，下一棵作物产量 **${preview.multiplierText || getFarmCompostMultiplierText(preview.bonusPct || 0)}**（+${preview.bonusPct || 0}%）。`,
     '确认后将清空上述地块的当前作物并生成沤肥增益，不可撤销；钻石锄头本身不会被消耗。',
   ];
@@ -531,7 +573,8 @@ export async function buildFarmBasinMenu(env: Env, guildId: string, userId: stri
   else {
     lines.push('');
     owned.forEach((it) => {
-      lines.push(`- ${it.emoji ? it.emoji + ' ' : ''}${it.name}（持有 ×${it.quantity}）— ${fertEffectText(getFarmFertilizerGrowthMinutes(land, it.growth_minutes + (fertTech?.fertilizerGrowthMinutes || 0)), it.yield_pct + (fertTech?.fertilizerYieldPct || 0))}`);
+      const effYield = Number(it.yield_pct) < 0 ? Number(it.yield_pct) : Number(it.yield_pct) + (fertTech?.fertilizerYieldPct || 0);
+      lines.push(`- ${it.emoji ? it.emoji + ' ' : ''}${it.name}（持有 ×${it.quantity}）— ${fertEffectText(getFarmFertilizerGrowthMinutes(land, it.growth_minutes + (fertTech?.fertilizerGrowthMinutes || 0)), effYield)}`);
     });
     if (land.fertilizerGrowthMultiplier !== 1) lines.push(`当前土地：${land.name} · 肥料加速生长效果为 ${land.fertilizerGrowthMultiplier === 0.25 ? '1/4' : `${land.fertilizerGrowthMultiplier} 倍`}，产量提升不变。`);
   }
@@ -569,24 +612,25 @@ export async function buildFarmFertilizerMenu(env: Env, guildId: string, userId:
   if (!crop) return null;
   if (Number(plot.dry_withered) === 1) return null;
   const g = getFarmGrowthForPlot(crop, plot, now, land);
-  const fertPct = Math.max(0, Math.trunc(Number(plot.fert_yield_pct) || 0));
+  const fertPct = Math.trunc(Number(plot.fert_yield_pct) || 0);
   const mask = Math.max(0, Math.trunc(Number(plot.fert_mask) || 0));
-  const used = g.stageIndex < 3 && !!(mask & (1 << g.stageIndex));
+  const fertLimit = getFarmFertilizableStageLimit(crop);
+  const used = g.stageIndex < fertLimit && !!(mask & (1 << g.stageIndex));
   const gmaxNextId = await getFarmGigantamaxNextFertilizer(env, guildId, userId, slot);
   const allOwned = await listOwnedFertilizers(env, guildId, userId).catch(() => [] as OwnedFarmFertilizer[]);
   const owned = gmaxNextId != null ? allOwned.filter((it) => Number(it.item_id) === gmaxNextId) : allOwned;
   const fertTech = (await getFarmTechTreeEffectTotals(env.DB, guildId, userId))?.byCrop.fertilizer;
   const lines: string[] = [
     `第 ${slot + 1} 号地 · ${crop.name} · ${FARM_STAGE_LABEL[g.stage]}`,
-    `当前肥料累计产量加成：+${fertPct}%`,
+    `当前肥料累计产量加成：${fertPct > 0 ? '+' : ''}${fertPct}%`,
     ...(gmaxNextId != null ? [] : ['每个生长阶段仅可使用一次任意肥料（结果期不可用）。']),
   ];
-  const canUse = gmaxNextId != null || (g.stageIndex < 3 && !used);
+  const canUse = gmaxNextId != null || (g.stageIndex < fertLimit && !used);
   if (gmaxNextId != null) {
     const nextName = gmaxNextId === 28 ? '普通肥料' : gmaxNextId === 29 ? '高级肥料' : '金坷垃';
     lines.push(`极巨化配方专用通道：九格同种、全部结果、全部金档满额沤肥（金锄头或钻石锄头金档）。中心须按普通肥料→高级肥料→金坷垃各一次，当前下一步只能使用「${nextName}」。`);
     if (!owned.length) lines.push(`背包里没有「${nextName}」，请先到 /供销社 购买；本配方不消耗其他阶段次数，也不会接受其他肥料。`);
-  } else if (g.stageIndex >= 3) lines.push('当前已到结果期，不能使用肥料。');
+  } else if (g.stageIndex >= fertLimit) lines.push('当前已到结果期或枯萎期，不能使用肥料。');
   else if (used) lines.push('本阶段已经使用过肥料了，进入下一阶段后才能再次使用。');
   else if (!owned.length) lines.push('背包里没有可用的肥料，请到 /供销社 购买。');
     else {
@@ -594,7 +638,8 @@ export async function buildFarmFertilizerMenu(env: Env, guildId: string, userId:
       if (land.fertilizerGrowthMultiplier !== 1) lines.push(`当前土地：${land.name} · 肥料加速生长效果为${land.fertilizerGrowthMultiplier === 0.25 ? '1/4' : ` ${land.fertilizerGrowthMultiplier} 倍`}，产量提升不变。`);
       lines.push('选择要使用的肥料：');
       owned.forEach((it, i) => {
-      lines.push(`${i + 1}. ${it.emoji ? it.emoji + ' ' : ''}${it.name}（持有 ×${it.quantity}）— ${fertEffectText(getFarmFertilizerGrowthMinutes(land, it.growth_minutes + (fertTech?.fertilizerGrowthMinutes || 0)), it.yield_pct + (fertTech?.fertilizerYieldPct || 0))}`);
+      const effYield = Number(it.yield_pct) < 0 ? Number(it.yield_pct) : Number(it.yield_pct) + (fertTech?.fertilizerYieldPct || 0);
+      lines.push(`${i + 1}. ${it.emoji ? it.emoji + ' ' : ''}${it.name}（持有 ×${it.quantity}）— ${fertEffectText(getFarmFertilizerGrowthMinutes(land, it.growth_minutes + (fertTech?.fertilizerGrowthMinutes || 0)), effYield)}`);
       });
   }
   const embed = { title: gmaxNextId != null ? '使用肥料 · 极巨化配方' : '使用肥料', description: lines.join('\n').slice(0, 4000), color: gmaxNextId != null ? 0xb73a5c : FARM_SOIL_COLOR, footer: { text: gmaxNextId != null ? '极巨化配方专用通道：仅中心格按普通→高级→金坷垃顺序使用' : '每个生长阶段仅可使用一次任意肥料' } };
@@ -651,12 +696,22 @@ export async function buildFarmGiantPlantView(
     ? await getFarmPropCropConfig(env.DB, guildId, Number(crop.id)).catch(() => null)
     : null;
   const giantHerbicideEligible = !!giantPropConfig && giantPropConfig.trigger_type === 'tool' && giantPropConfig.trigger_value === 'herbicide';
+  const giantKoujiaoEligible = !!giantPropConfig && Number(giantPropConfig.prop_id) > 0;
   let giantHerbPropName = '变异道具';
   let giantHasHerbicide = false;
   if (giantHerbicideEligible) {
     const meta = await getPropById(env.DB, guildId, Number(giantPropConfig!.prop_id)).catch(() => null);
     giantHerbPropName = meta?.name || '变异道具';
     giantHasHerbicide = await hasFarmToolKind(env, guildId, userId, 'HERBICIDE_SPRAY').catch(() => false);
+  }
+  let giantKoujiaoPropName = '变异道具';
+  let giantHasKoujiao = false;
+  let giantKoujiaoQuantity = 0;
+  if (giantKoujiaoEligible) {
+    const meta = await getPropById(env.DB, guildId, Number(giantPropConfig!.prop_id)).catch(() => null);
+    giantKoujiaoPropName = meta?.name || '变异道具';
+    giantHasKoujiao = await hasFarmToolKind(env, guildId, userId, FARM_KOUJIAO_SAKE_TOOL_KIND).catch(() => false);
+    giantKoujiaoQuantity = getFarmKoujiaoMutationQuantity(totalAmount);
   }
   const fruitEmoji = getFarmFruitEmoji(crop);
   const lines = [
@@ -668,6 +723,9 @@ export async function buildFarmGiantPlantView(
     ...(giantHerbicideEligible ? [giantHasHerbicide
       ? `使用除草剂变异 · 消耗1个除草剂，100%变异，预计获得 道具「${giantHerbPropName}」×${totalAmount}`
       : '使用除草剂变异（除草剂不足：需要1个，可在供销社购买）'] : []),
+    ...(giantKoujiaoEligible ? [giantHasKoujiao
+      ? `使用玖弦口嚼酒 · 消耗1个，直接道具化并使当刻产量+50%，预计获得 道具「${giantKoujiaoPropName}」×${giantKoujiaoQuantity}`
+      : '使用玖弦口嚼酒（玖弦口嚼酒不足：需要1个，由酿酒桶产出）'] : []),
     `是否埋雷：${Number(plot.potato_mine) === 1 ? '是' : '否'}`,
     ...(gigantamax ? ['极巨化作物受到保护：访客即使持有金独轮车也无法偷取，只能由东道主采收。', `额外收藏奖励：采收后获得「${getGigantamaxDefByCropName(crop.name)?.statueName || '极巨化作物雕像'}」×1（进入独立极巨化雕像仓库，不消耗，可在 /我的农场 配置展示）。`] : gold ? ['金巨大化作物受到保护：访客即使持有金独轮车也无法偷取。', `额外收藏奖励：采收后获得「${getGoldenExhibitByCropName(crop.name)?.statueName || '金巨大化作物雕像'}」×1（直接进入雕像仓库，可在 /我的农场 配置展示）。`] : []),
     `${gigantamax ? '九格' : '四格'}已合并为同一株：在任意一格点击采收，都会一次清空这${gigantamax ? '九' : '四'}格，只发放一份 ×${multiplier} 收成；不返还种子。`,
@@ -683,8 +741,9 @@ export async function buildFarmGiantPlantView(
   const feObj = getFarmFruitEmojiObject(crop);
   if (feObj) harvestBtn.emoji = feObj;
   const giantHerbBtn: any = giantHerbicideEligible ? { type: 2, style: 2, label: '使用除草剂变异'.slice(0, 80), custom_id: `farm_action:${slot}:mutation_herbicide`, ...(giantHasHerbicide ? {} : { disabled: true }) } : null;
+  const giantKoujiaoBtn: any = giantKoujiaoEligible ? { type: 2, style: 2, label: '使用玖弦口嚼酒'.slice(0, 80), custom_id: `farm_action:${slot}:mutation_koujiao`, ...(giantHasKoujiao ? {} : { disabled: true }) } : null;
   const components = [
-    { type: 1, components: [...(offlineActive ? [] : [harvestBtn]), ...(giantHerbBtn ? [giantHerbBtn] : []), { type: 2, style: 2, label: '返回农场', custom_id: 'farm_refresh' }] },
+    { type: 1, components: [...(offlineActive ? [] : [harvestBtn]), ...(giantHerbBtn ? [giantHerbBtn] : []), ...(giantKoujiaoBtn ? [giantKoujiaoBtn] : []), { type: 2, style: 2, label: '返回农场', custom_id: 'farm_refresh' }] },
   ];
   return { embeds: [embed], components };
 }

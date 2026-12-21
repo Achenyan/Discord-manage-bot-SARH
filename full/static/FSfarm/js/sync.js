@@ -13,8 +13,9 @@ export function applyFarmData(data) {
   state.farm = data;
   if (Object.prototype.hasOwnProperty.call(data, 'notices')) state.notices = data.notices || '';
   if (state.selectedSlot != null) {
-    const p = data.plots?.[state.selectedSlot];
+    const p = (data.plots || []).find((x) => Number(x?.slot) === Number(state.selectedSlot));
     if (p && p.isGiant) state.selectedSlot = p.giantRep; // keep giant representative slot
+    else if (String(p?.area || '') === 'flowerbed') state.selectedSlot = Number(p.slot);
   }
   renderTop();
   renderPlayerSelect();

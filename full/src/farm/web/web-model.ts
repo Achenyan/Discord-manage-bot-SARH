@@ -10,6 +10,7 @@ import { FarmCrop, parseFarmCropAttributes } from '../crops';
 import { FarmLandDef, getFarmFertilizerGrowthMinutes } from '../foundation';
 import { FARM_CROP_DISPLAY_META } from '../crop-display-meta';
 import { FARM_CROP_REGISTRY, FARM_CROP_ROW_COUNT } from '../crop-registry';
+import { getFarmOrnamentalFruitIconPath, getFarmOrnamentalSeedIconPath, getFarmOrnamentalStem, isFarmOrnamentalCrop } from '../ornamental';
 import { FARM_WEATHERS, ensureFarmWeather, getFarmRadioForecast, getFarmWeatherDef } from '../weather';
 import { farmExhibitImagePath } from '../../farm-exhibit';
 import { getFarmWorkshopProductDef } from '../workshop-recipes';
@@ -49,12 +50,14 @@ export function toolIconForRow(row: any): string {
   const kind = normalizeFarmToolKind(row.tool_kind);
   const icons = FSFARM_DISPLAY.assets.icons;
   const name = String(row.name || '');
+  if (name.includes('腐烂花朵')) return '/FSfarm/assets/ornamental/rotten_flower.png';
   if (Number(row.id) === 50 || name.includes('史丹利')) return icons.stanleyFertilizer;
   if (kind === 'WHEELBARROW') return icons.wheelbarrow;
   if (kind === 'GOLDEN_HOE') return icons.goldenHoe;
   if (kind === 'DIAMOND_HOE') return icons.diamondHoe;
   if (kind === 'POTATO_MINE') return icons.potatoMine;
   if (kind === 'HERBICIDE_SPRAY') return icons.herbicideSpray;
+  if (kind === 'KOUJIAO_SAKE') return icons.koujiaoSake;
   if (kind === 'GOLDEN_WATERING_CAN') return icons.goldenWateringCan;
   if (kind === 'GOLDEN_GLOVES') return icons.goldenGloves;
   if (kind === 'GOLDEN_WHEELBARROW') return icons.goldenWheelbarrow;
@@ -71,17 +74,18 @@ export function toolIconForRow(row: any): string {
 export function webToolEffect(kind: string, growthMinutes = 0, yieldPct = 0, landDef: FarmLandDef | null | undefined = null): string {
   const toolEffects = FSFARM_DISPLAY.tools.effects as Record<string, string>;
   if (kind === 'WHEELBARROW' || kind === 'GOLDEN_HOE' || kind === 'DIAMOND_HOE' || kind === 'GOLDEN_WATERING_CAN' || kind === 'GOLDEN_GLOVES' || kind === 'GOLDEN_WHEELBARROW' || kind === 'GOLDEN_SHOVEL'
-    || kind === 'POTATO_MINE' || kind === 'HERBICIDE_SPRAY'
+    || kind === 'POTATO_MINE' || kind === 'HERBICIDE_SPRAY' || kind === 'KOUJIAO_SAKE'
     || kind === 'RADIO' || kind === 'MOWER' || kind === 'BASIN' || kind === 'SEED_BAG' || kind === 'TV') {
     return toolEffects[kind] || '';
   }
   if (kind === 'FERTILIZER') {
     const raw = Math.max(0, Number(growthMinutes) || 0);
     const effective = getFarmFertilizerGrowthMinutes(landDef, raw);
-    const yp = Math.max(0, Math.trunc(Number(yieldPct) || 0));
+    const yp = Math.trunc(Number(yieldPct) || 0);
     const parts: string[] = [];
     if (effective > 0) parts.push(formatDisplayText(toolEffects.FERTILIZER_GROWTH || '', { minutes: effective }));
     if (yp > 0) parts.push(formatDisplayText(toolEffects.FERTILIZER_YIELD || '', { yieldPct: yp }));
+    if (yp < 0) parts.push(`产量降低 ${Math.abs(yp)}%`);
     let text = parts.length ? parts.join(' · ') : (toolEffects.FERTILIZER_NONE || '');
     if (raw > 0 && effective !== raw && landDef && Number(landDef.fertilizerGrowthMultiplier) !== 1) {
       text += formatDisplayText(toolEffects.FERTILIZER_BLACK_NOTE || '', { land: landDef.name });
@@ -118,17 +122,23 @@ export function webLandDef(land: FarmLandDef, uiLands?: Record<string, any>): an
 export function webCropDef(crop: FarmCrop): any {
   const key = webCropKey(crop);
   const harvestAmount = Math.max(0, Math.trunc(Number(crop.harvest_amount) || 0));
+  const ornamental = isFarmOrnamentalCrop(crop);
   return {
     id: key,
     name: crop.name,
-    growMinutes: [Number(crop.grow_seedling_minutes) || 0, Number(crop.grow_growing_minutes) || 0, Number(crop.grow_flowering_minutes) || 0],
+    growMinutes: ornamental
+      ? [Number(crop.grow_seed_minutes) || 0, Number(crop.grow_seedling_minutes) || 0, Number(crop.grow_growing_minutes) || 0, Number(crop.grow_flowering_minutes) || 0, Number(crop.grow_wither_minutes) || 0]
+      : [Number(crop.grow_seedling_minutes) || 0, Number(crop.grow_growing_minutes) || 0, Number(crop.grow_flowering_minutes) || 0],
     harvestAmount,
     giantBaseYield: harvestAmount * 4,
     attributes: parseFarmCropAttributes(crop.attributes),
     spriteRow: webCropRow(crop),
     emoji: crop.emoji || '',
-    seedIcon: key ? seedIconForWebKey(key) : FSFARM_DISPLAY.assets.icons.seedFallback,
-    fruitIcon: key ? fruitIconForWebKey(key) : FSFARM_DISPLAY.assets.icons.fruitFallback,
+    seedIcon: ornamental ? getFarmOrnamentalSeedIconPath(crop) : (key ? seedIconForWebKey(key) : FSFARM_DISPLAY.assets.icons.seedFallback),
+    fruitIcon: ornamental ? getFarmOrnamentalFruitIconPath(crop) : (key ? fruitIconForWebKey(key) : FSFARM_DISPLAY.assets.icons.fruitFallback),
+    ornamental,
+    fruitName: crop.fruit_name || '',
+    costKey: ornamental ? getFarmOrnamentalStem(crop) : key,
   };
 }
 export function webWeatherDefs(tuning: FarmGameConfig = DEFAULT_FARM_GAME_CONFIG): Record<string, { name: string; effectText: string }> {
@@ -142,13 +152,13 @@ export function webWeatherDefs(tuning: FarmGameConfig = DEFAULT_FARM_GAME_CONFIG
   }
   return out;
 }
-export function buildWebWeatherInfoFrom(info: any, tuning: FarmGameConfig, now: number, hasRadio = false): any {
+export function buildWebWeatherInfoFrom(info: any, tuning: FarmGameConfig, now: number, hasRadio = false, radioErrorReductionPct = 0): any {
   const def = info?.weather || getFarmWeatherDef('cloudy');
   const actualNext = info?.nextWeather || getFarmWeatherDef('cloudy');
   const rotationMinutes = Math.max(1, Number(info?.rotationMinutes) || 60);
   const nextSwitchAt = Number(info?.nextSwitchAt) || (now + rotationMinutes * 60000);
   const effectText = webWeatherDefs(tuning)[def.key]?.effectText || def.effectText;
-  const forecast = hasRadio ? getFarmRadioForecast(actualNext) : null;
+  const forecast = hasRadio ? getFarmRadioForecast(actualNext, Math.random, radioErrorReductionPct) : null;
   return {
     key: def.key, name: def.name, effectText,
     nextWeather: { key: actualNext.key, name: actualNext.name },

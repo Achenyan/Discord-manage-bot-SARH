@@ -1,26 +1,13 @@
 /** FS农场网页 · 农场主页、天气与库存视图。 */
 import { batchCompostStatus } from './batch-rules.js';
-import { cropName, fruitIcon, realDuration, seedIcon, shopItemName, t, toolIcon, uiIcons } from './display.js';
+import { realDuration, t, uiIcons } from './display.js';
+import { renderInventoryModal } from './inventory-modal.js';
 import { renderFarmExhibitPanel } from './render-exhibit.js';
 import { renderFarmDetail } from './render-farm-detail.js';
 import { renderStage } from './render-stage.js';
-import { getDisplay, state } from './state.js';
+import { state } from './state.js';
 import { $, esc } from './ui-base.js';
 export function renderWeatherBar() {
-  const taxBox = $('#farmTaxBar');
-  const tax = state.farm?.tax;
-  if (taxBox) {
-    if (!tax) {
-      taxBox.innerHTML = '';
-      taxBox.removeAttribute('title');
-    } else if (!tax.configured) {
-      taxBox.innerHTML = '<span class="farm-tax-title">积累税</span><span class="farm-tax-text">未启用</span>';
-      taxBox.title = '农税仅对粮食回收产生的资历收益生效；当前未配置日/周税档。';
-    } else {
-      taxBox.innerHTML = `<span class="farm-tax-title">积累税</span><span class="farm-tax-text">日 下一元边际 ${Number(tax.dayRate) || 0}%（今日已回收 ${Number(tax.day) || 0} 资历）<br>周 下一元边际 ${Number(tax.weekRate) || 0}%（本周已回收 ${Number(tax.week) || 0} 资历）</span>`;
-      taxBox.title = '农税仅对粮食回收产生的资历收益生效；累计区间分段计税：起征点以内0%，超过各档的部分按对应边际税率。日/周分别计算税额，取较高者执行，不叠加；历史交易不追溯。';
-    }
-  }
   const w = state.farm?.weather;
   if (!w) { const box = $('#weatherBar'); if (box) box.innerHTML = ''; return; }
   const remain = (Number(w.nextSwitchAt) || 0) - Date.now();
@@ -99,6 +86,8 @@ export function renderFarm() {
     const shopItems = state.bootstrap?.shopItems || [];
     const iconForKind = (kind, fallback) => shopItems.find((it) => it.toolKind === kind && it.icon)?.icon || fallback;
     const buttons = [];
+    // 我的背包始终位于一键菜单最上方（离线、没有其他一键农具也显示）。
+    buttons.push(`<button class="farm-care-btn farm-inventory-btn" type="button" data-care-action="open_inventory" title="${esc(t('farm.inventoryButtonTitle'))}"><img src="${esc(uiIcons().backpack)}" alt="" /><span>${esc(t('farm.inventoryButtonLabel'))}</span></button>`);
     // 正在选格的一键功能：对应按钮保持绿色亮边，提示当前正在使用哪个功能
     const activeBatchAction = state.batchSelect?.action || '';
     const batchActiveClass = (action) => (activeBatchAction === action ? ' is-batch-active' : '');
@@ -146,42 +135,24 @@ export function renderFarm() {
       batchBar.innerHTML = '';
     }
   }
-  renderStage($('#farmStage'), state.farm.plots, state.farm.land, 'farm');
-  renderFarmDetail();
-  renderInventory();
-  renderFarmExhibitPanel();
-}
-
-export function renderInventory() {
-  const p = state.farm?.player;
-  if (!p) return;
-  const items = [];
-  const crops = state.bootstrap?.crops || [];
-  const seeds = Object.entries(p.seeds || {}).filter(([, n]) => n > 0);
-  for (const [cropId, qty] of seeds) items.push({ label: t('farm.inventorySeed', { crop: cropName(cropId) }), icon: seedIcon(cropId), qty, kind: 'seed' });
-  const tools = Object.entries(p.tools || {}).filter(([, n]) => n > 0);
-  for (const [itemId, qty] of tools) items.push({ label: shopItemName(itemId), icon: toolIcon(itemId), qty, kind: 'tool' });
-  const harvests = Object.entries(p.crops || {}).filter(([, n]) => n > 0);
-  for (const [cropId, qty] of harvests) items.push({ label: t('farm.inventoryWarehouse', { crop: cropName(cropId) }), icon: fruitIcon(cropId), qty, kind: 'harvest' });
-  const totalQty = items.reduce((sum, item) => sum + Math.max(0, Number(item.qty) || 0), 0);
-  const slotCount = Math.max(Number(getDisplay('farm.inventorySlotCount', 0)) || 0, items.length, 1);
-  const slots = [];
-  for (let i = 0; i < slotCount; i++) {
-    const item = items[i];
-    if (!item) {
-      slots.push('<div class="mc-slot is-empty" aria-hidden="true"></div>');
-      continue;
+  const allPlots = state.farm.plots || [];
+  renderStage($('#farmStage'), allPlots.filter((p) => Number(p?.slot) < 100), state.farm.land, 'farm');
+  const flowerbedArea = $('#flowerbedArea');
+  if (flowerbedArea) {
+    const flowerbed = state.farm.flowerbed;
+    const stageWrap = flowerbedArea.closest('.farm-stage-wrap');
+    if (flowerbed?.enabled) {
+      flowerbedArea.hidden = false;
+      if (stageWrap) stageWrap.classList.add('has-flowerbed');
+      renderStage($('#flowerbedStage'), allPlots.filter((p) => Number(p?.slot) >= 100), flowerbed, 'farm');
+    } else {
+      flowerbedArea.hidden = true;
+      if (stageWrap) stageWrap.classList.remove('has-flowerbed');
+      const fbStage = $('#flowerbedStage');
+      if (fbStage) { fbStage.innerHTML = ''; fbStage.style.backgroundImage = ''; }
     }
-    const title = `${item.label} ×${item.qty}`;
-    slots.push(`<div class="mc-slot is-filled is-${item.kind}" title="${esc(title)}" aria-label="${esc(title)}">
-      <img class="mc-slot-icon" src="${esc(item.icon)}" alt="" />
-      <span class="mc-slot-count">${esc(item.qty)}</span>
-    </div>`);
   }
-  const emptyHint = items.length ? '' : `<div class="inv-empty-hint">${esc(t('farm.inventoryEmpty'))}</div>`;
-  $('#farmInventory').innerHTML = `<div class="mc-inventory-panel">
-    <div class="mc-inventory-title"><span>${esc(t('farm.inventoryTitle'))}</span><span class="mc-inventory-total">共 ${items.length} 种 / ${totalQty} 件</span></div>
-    <div class="mc-inventory-grid">${slots.join('')}</div>
-    ${emptyHint}
-  </div>`;
+  renderFarmDetail();
+  renderInventoryModal();
+  renderFarmExhibitPanel();
 }

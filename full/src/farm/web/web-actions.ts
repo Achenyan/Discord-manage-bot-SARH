@@ -8,7 +8,7 @@ import { useFarmFertilizer } from '../fertilizer';
 import { getFarmPlayer } from '../foundation';
 import { placePotatoMine } from '../mines';
 import { getFarmPlot } from '../plot-repository';
-import { useFarmMutationHerbicide } from '../prop-mutations';
+import { useFarmMutationHerbicide, useFarmMutationKoujiao } from '../prop-mutations';
 import { FARM_STEAL_TICKET_UNITS_PER_TICKET } from '../steal-tickets';
 import { DEFAULT_FARM_USER_PREFERENCES, FarmUserPreferenceKey, getFarmUserPreferences } from '../user-preferences';
 import { compostFarmPlot, harvestFarmPlot, plantFarmCropWithSeed, uprootFarmPlot, waterFarmPlot, weedFarmPlot } from '../plots';
@@ -16,6 +16,7 @@ import { ensureFarmWeather } from '../weather';
 import { buildWebFarmView } from './web-farm';
 import { errResp, getDisplayNames, okResp, webCropKey } from './web-model';
 import { consumeVisitNoticesSafe } from './web-notices';
+import { getFarmLandTechEffects, isFarmSlotAllowed, type FarmLandTechEffects } from '../land-tech';
 async function resolveCropId(env: Env, gid: string, webCropId: unknown): Promise<number | null> {
   const crops = await listFarmCrops(env.DB, gid).catch(() => [] as FarmCrop[]);
   const want = String(webCropId || '');
@@ -25,14 +26,14 @@ async function resolveCropId(env: Env, gid: string, webCropId: unknown): Promise
   return null;
 }
 
-/** 一键操作选格：仅接受前端上报的选中槽位集合（去重、0..11 整数）；服务端会重新校验资格并原子结算。 */
-function selectedSlotsOf(b: Record<string, unknown>): { ok: boolean; slots: number[] } {
+/** 一键操作选格：仅接受当前玩家可用槽位（主土地0..11/15与花坛100..103）；服务端会重新校验资格并原子结算。 */
+function selectedSlotsOf(b: Record<string, unknown>, landTech: FarmLandTechEffects): { ok: boolean; slots: number[] } {
   const raw = b.slots;
   if (!Array.isArray(raw) || raw.length === 0) return { ok: false, slots: [] };
   const set = new Set<number>();
   for (const v of raw) {
     const n = Number(v);
-    if (!Number.isInteger(n) || n < 0 || n >= 12) return { ok: false, slots: [] };
+    if (!isFarmSlotAllowed(n, landTech)) return { ok: false, slots: [] };
     set.add(n);
   }
   const slots = Array.from(set).sort((a, b) => a - b);
@@ -46,10 +47,11 @@ function selectedSlotsOf(b: Record<string, unknown>): { ok: boolean; slots: numb
 async function resolveBatchSlots(
   env: Env, gid: string, userId: string, b: Record<string, unknown>,
   preferenceKey: FarmUserPreferenceKey, requireMessage: string,
+  landTech: FarmLandTechEffects,
 ): Promise<{ ok: true; slots?: number[] } | { ok: false; message: string }> {
   const preferences = await getFarmUserPreferences(env.DB, gid, userId).catch(() => ({ ...DEFAULT_FARM_USER_PREFERENCES }));
   if (!preferences[preferenceKey]) return { ok: true, slots: undefined };
-  const selection = selectedSlotsOf(b);
+  const selection = selectedSlotsOf(b, landTech);
   if (!selection.ok) return { ok: false, message: requireMessage };
   return { ok: true, slots: selection.slots };
 }
@@ -58,6 +60,7 @@ export async function handleFarmAction(env: Env, gid: string, userId: string, b:
   const actionNow = Date.now();
   const player = await getFarmPlayer(env.DB, gid, userId).catch(() => null);
   if (!player?.land) return errResp('请先认领土地', 400);
+  const landTech = await getFarmLandTechEffects(env.DB, gid, userId);
   const offlineActive = Number(player.offline_mode) === 1 && Number(player.offline_started_at) > 0;
   if (offlineActive) return errResp(FARM_OFFLINE_BLOCK_MESSAGE);
   let actorName = String(sessionName || '').trim();
@@ -109,21 +112,21 @@ export async function handleFarmAction(env: Env, gid: string, userId: string, b:
     return r.ok ? await finish({ message: r.message }) : errResp(r.message);
   }
   if (action === 'clear_all') {
-    const selection = await resolveBatchSlots(env, gid, userId, b, 'boxClearSelect', '请先点选要清理的地块：第一次点击亮起可清理地块，点亮绿格后再次点击一键清理确认');
+    const selection = await resolveBatchSlots(env, gid, userId, b, 'boxClearSelect', '请先点选要清理的地块：第一次点击亮起可清理地块，点亮绿格后再次点击一键清理确认', landTech);
     if (!selection.ok) return errResp(selection.message);
     const context = await getBatchContext();
     const r = await clearAllDamagedFarmPlots(env, gid, userId, selection.slots, context);
     return r.ok ? await finish({ message: r.message, cleared: r.cleared ?? 0, slots: r.slots ?? [] }) : errResp(r.message);
   }
   if (action === 'compost_all') {
-    const selection = await resolveBatchSlots(env, gid, userId, b, 'boxCompostSelect', '请先点选要沤肥的地块：第一次点击亮起可沤肥地块，点亮绿格后再次点击一键沤肥确认');
+    const selection = await resolveBatchSlots(env, gid, userId, b, 'boxCompostSelect', '请先点选要沤肥的地块：第一次点击亮起可沤肥地块，点亮绿格后再次点击一键沤肥确认', landTech);
     if (!selection.ok) return errResp(selection.message);
     const context = await getBatchContext();
     const r = await compostAllEligibleFarmPlots(env, gid, userId, selection.slots, context);
     return r.ok ? await finish({ message: r.message, composted: r.composted ?? 0 }) : errResp(r.message);
   }
   if (action === 'harvest_all') {
-    const selection = await resolveBatchSlots(env, gid, userId, b, 'boxHarvestSelect', '请先点选要收割的地块：第一次点击亮起可收割地块，点亮绿格后再次点击一键收割确认');
+    const selection = await resolveBatchSlots(env, gid, userId, b, 'boxHarvestSelect', '请先点选要收割的地块：第一次点击亮起可收割地块，点亮绿格后再次点击一键收割确认', landTech);
     if (!selection.ok) return errResp(selection.message);
     const context = await getBatchContext();
     const r = await harvestAllFruitingFarmPlots(env, gid, userId, selection.slots, context);
@@ -132,7 +135,7 @@ export async function handleFarmAction(env: Env, gid: string, userId: string, b:
   if (action === 'fertilize_all') {
     const itemId = Number(b.itemId);
     if (!Number.isInteger(itemId) || itemId <= 0) return errResp('肥料不存在');
-    const selection = await resolveBatchSlots(env, gid, userId, b, 'boxFertilizeSelect', '请先点选要施肥的地块：第一次点击亮起可施肥地块，点亮绿格后再次点击一键施肥确认');
+    const selection = await resolveBatchSlots(env, gid, userId, b, 'boxFertilizeSelect', '请先点选要施肥的地块：第一次点击亮起可施肥地块，点亮绿格后再次点击一键施肥确认', landTech);
     if (!selection.ok) return errResp(selection.message);
     const context = await getBatchContext();
     const r = await fertilizeAllFarmPlots(env, gid, userId, itemId, selection.slots, context);
@@ -141,14 +144,14 @@ export async function handleFarmAction(env: Env, gid: string, userId: string, b:
   if (action === 'plant_all') {
     const cropId = await resolveCropId(env, gid, b.cropId);
     if (!cropId) return errResp('作物不存在');
-    const selection = await resolveBatchSlots(env, gid, userId, b, 'boxPlantSelect', '请先点选要播种的地块：第一次点击亮起空地地块，点亮绿格后再次点击一键播种确认');
+    const selection = await resolveBatchSlots(env, gid, userId, b, 'boxPlantSelect', '请先点选要播种的地块：第一次点击亮起空地地块，点亮绿格后再次点击一键播种确认', landTech);
     if (!selection.ok) return errResp(selection.message);
     const context = await getBatchContext();
     const r = await plantAllEmptyFarmPlots(env, gid, userId, cropId, selection.slots, context);
     return r.ok ? await finish({ message: r.message, planted: r.planted ?? 0 }) : errResp(r.message);
   }
   const slot = Number(b.slot);
-  if (!Number.isInteger(slot) || slot < 0 || slot >= 12) return errResp('未知地块');
+  if (!isFarmSlotAllowed(slot, landTech)) return errResp('未知地块');
   const now = Date.now();
   actionWeatherInfo = await ensureFarmWeather(env, gid, now).catch(() => null);
   // 各操作在内部只结算其需要的规则（采收/施肥会自行判定巨大化）；这里不再对每个动作重复全田扫描。
@@ -176,6 +179,11 @@ export async function handleFarmAction(env: Env, gid: string, userId: string, b:
     const r = await harvestFarmPlot(env, gid, userId, slot);
     if (!r.ok) return errResp(r.error || '采收失败');
     const ticketNote = r.stealTicket ? ` 偷菜券：${r.stealTicket.tickets}/10（进度 ${r.stealTicket.harvestProgress}/${FARM_STEAL_TICKET_UNITS_PER_TICKET}）。` : '';
+    if (r.ornamental) {
+      const where = r.ornamental.kind === 'bouquet' ? '（已放入你的农场仓库）' : r.ornamental.kind === 'seeds' ? '（已放入你的种子背包）' : '（已放入你的农具背包）';
+      return await finish({ message: `采收成功：${r.ornamental.name} ×${r.ornamental.amount}${where}${ticketNote}`, ornamental: r.ornamental, ...(r.stealTicket ? { stealTicket: r.stealTicket } : {}) });
+    }
+    const retainedSeedNote = r.seedRetained ? '；土地改造留存对应作物种子 ×1（已进入种子背包）' : '';
     const longTermNote = r.longTerm
       ? (r.longTerm.exhausted
         ? ` 长期作物第 ${r.longTerm.harvestsDone} 次收获后已结束生长，地块恢复为空地。`
@@ -191,16 +199,22 @@ export async function handleFarmAction(env: Env, gid: string, userId: string, b:
     }
     if (r.gigantamax) {
       const statue = r.gigantamaxStatue ? `；额外获得「${r.gigantamaxStatue.name}」×1（已放入极巨化雕像仓库，当前持有×${r.gigantamaxStatue.quantity}）` : '';
-      return await finish({ message: `采收极巨化作物成功：${r.crop?.name || '作物'} ×${r.amount}，已放入仓库${statue}${ticketNote}`, gigantamax: true, gigantamaxStatue: r.gigantamaxStatue || null, ...ticketField });
+      return await finish({ message: `采收极巨化作物成功：${r.crop?.name || '作物'} ×${r.amount}，已放入仓库${statue}${ticketNote}${retainedSeedNote}`, gigantamax: true, gigantamaxStatue: r.gigantamaxStatue || null, ...ticketField });
     }
     if (r.gold) {
       const statue = r.goldStatue ? `；额外获得「${r.goldStatue.name}」×1（已放入雕像仓库，当前持有×${r.goldStatue.quantity}）` : '';
-      return await finish({ message: `采收金巨大化作物成功：${r.crop?.name || '作物'} ×${r.amount}，已放入仓库${statue}${ticketNote}`, gold: true, goldStatue: r.goldStatue || null, ...ticketField });
+      return await finish({ message: `采收金巨大化作物成功：${r.crop?.name || '作物'} ×${r.amount}，已放入仓库${statue}${ticketNote}${retainedSeedNote}`, gold: true, goldStatue: r.goldStatue || null, ...ticketField });
     }
-    return await finish({ message: `采收成功：${r.crop?.name || '作物'} ×${r.amount}，已放入仓库${r.giant ? '（巨大化作物）' : ''}${longTermNote}${ticketNote}`, ...ticketField });
+    return await finish({ message: `采收成功：${r.crop?.name || '作物'} ×${r.amount}，已放入仓库${r.giant ? '（巨大化作物）' : ''}${longTermNote}${ticketNote}${retainedSeedNote}`, ...ticketField });
   }
   if (action === 'mutation_herbicide') {
     const r = await useFarmMutationHerbicide(env, gid, userId, slot);
+    return r.ok
+      ? await finish({ message: r.message, mutation: { propId: r.propId, propName: r.propName, quantity: r.quantity } })
+      : errResp(r.message);
+  }
+  if (action === 'mutation_koujiao') {
+    const r = await useFarmMutationKoujiao(env, gid, userId, slot);
     return r.ok
       ? await finish({ message: r.message, mutation: { propId: r.propId, propName: r.propName, quantity: r.quantity } })
       : errResp(r.message);

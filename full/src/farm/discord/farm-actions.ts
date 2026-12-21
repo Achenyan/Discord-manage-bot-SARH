@@ -1,5 +1,5 @@
 /** FS农场 Discord 交互 · 农场动作按钮与延迟任务。 */
-import { FARM_GIANT_MULTIPLIER, FARM_LANDS, buildDiamondCompostConfirmView, buildFarmBasinMenu, buildFarmCropPicker, buildFarmFertilizerMenu, buildFarmPlantView, buildFarmSeedBagMenu, buildFarmView, clearAllDamagedFarmPlots, compostAllEligibleFarmPlots, compostFarmPlot, ensureFarmWeather, fertilizeAllFarmPlots, getFarmCrop, getFarmFruitEmoji, getFarmLand, getFarmPlayer, getFarmPlot, getFarmPlotBuff, harvestAllFruitingFarmPlots, harvestFarmPlot, listFarmCrops, listFarmSeeds, placePotatoMine, plantAllEmptyFarmPlots, plantFarmCropWithSeed, processFarmGiantCandidates, uprootFarmPlot, useFarmFertilizer, useFarmMutationHerbicide, waterAllFarmPlots, waterFarmPlot, weedAllFarmPlots, weedFarmPlot } from '../../farm';
+import { FARM_GIANT_MULTIPLIER, FARM_LANDS, buildDiamondCompostConfirmView, buildFarmBasinMenu, buildFarmCropPicker, buildFarmFertilizerMenu, buildFarmPlantView, buildFarmSeedBagMenu, buildFarmView, clearAllDamagedFarmPlots, compostAllEligibleFarmPlots, compostFarmPlot, ensureFarmWeather, fertilizeAllFarmPlots, getFarmCrop, getFarmFruitEmoji, getFarmLand, getFarmPlayer, getFarmPlot, getFarmPlotBuff, harvestAllFruitingFarmPlots, harvestFarmPlot, listFarmCrops, listFarmSeeds, placePotatoMine, plantAllEmptyFarmPlots, plantFarmCropWithSeed, processFarmGiantCandidates, uprootFarmPlot, useFarmFertilizer, useFarmMutationHerbicide, useFarmMutationKoujiao, waterAllFarmPlots, waterFarmPlot, weedAllFarmPlots, weedFarmPlot } from '../../farm';
 import { consumeFarmVisitNotices } from '../../farm-visit';
 import { buildFarmerFriendPage, parseFarmerFriendPage } from '../../farmer-friend';
 import { deferComponentTask, editOriginal, ephemeral, jsonResp, postFollowupMessage } from '../../interaction-kit';
@@ -75,6 +75,12 @@ export async function runFarmAction(env: Env, interaction: any, gid: string, use
         await postFollowupMessage(env, interaction, { content: res.error || '采收失败', flags: 64 });
         return;
       }
+      if (res.ornamental) {
+        const where = res.ornamental.kind === 'bouquet' ? '（已放入你的农场仓库）' : res.ornamental.kind === 'seeds' ? '（已放入你的种子背包）' : '（已放入你的农具背包）';
+        const ticketNote = res.stealTicket ? ` 偷菜券：${res.stealTicket.tickets}/10（进度 ${res.stealTicket.harvestProgress}/${FARM_STEAL_TICKET_UNITS_PER_TICKET}）。` : '';
+        await postFollowupMessage(env, interaction, { content: `已采收：${res.ornamental.name} ×${res.ornamental.amount}${where}。这块土地已恢复为空地，可重新种植。${ticketNote}`, flags: 64 });
+        return;
+      }
       const fe = getFarmFruitEmoji(res.crop);
       const fruitText = `${fe ? fe + ' ' : ''}${res.crop?.name || '作物'} ×${res.amount}`;
       const ticketNote = res.stealTicket ? ` 偷菜券：${res.stealTicket.tickets}/10（进度 ${res.stealTicket.harvestProgress}/${FARM_STEAL_TICKET_UNITS_PER_TICKET}）。` : '';
@@ -104,8 +110,10 @@ export async function runFarmAction(env: Env, interaction: any, gid: string, use
       return;
     }
 
-    if (action === 'mutation_herbicide') {
-      const res = await useFarmMutationHerbicide(env, gid, userId, slot);
+    if (action === 'mutation_herbicide' || action === 'mutation_koujiao') {
+      const res = action === 'mutation_koujiao'
+        ? await useFarmMutationKoujiao(env, gid, userId, slot)
+        : await useFarmMutationHerbicide(env, gid, userId, slot);
       await showStatusOrFarm(true);
       await postFollowupMessage(env, interaction, { content: res.message, flags: 64 });
       return;

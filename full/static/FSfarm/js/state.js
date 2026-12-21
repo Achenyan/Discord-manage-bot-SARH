@@ -11,6 +11,7 @@ export const PREFERENCE_TITLE_UI = Object.freeze({
   boxClearSelect: 'settings.boxClearTitle',
   boxCompostSelect: 'settings.boxCompostTitle',
   darkMode: 'settings.darkTitle',
+  gigantamaxEnabled: 'settings.gigantamaxEnabledTitle',
 });
 export const PREFERENCE_KEYS = Object.keys(PREFERENCE_TITLE_UI);
 export const DEFAULT_PREFERENCES = Object.freeze({
@@ -20,6 +21,7 @@ export const DEFAULT_PREFERENCES = Object.freeze({
   boxClearSelect: true,
   boxCompostSelect: true,
   darkMode: false,
+  gigantamaxEnabled: true,
 });
 export function normalizePreferences(raw) {
   const p = raw && typeof raw === 'object' ? raw : {};
@@ -30,6 +32,7 @@ export function normalizePreferences(raw) {
     boxClearSelect: p.boxClearSelect !== false,
     boxCompostSelect: p.boxCompostSelect !== false,
     darkMode: p.darkMode === true,
+    gigantamaxEnabled: p.gigantamaxEnabled !== false,
   };
 }
 export const state = {
@@ -41,6 +44,27 @@ export const state = {
   selectedSlot: null,
   /** 一键操作选格模式：{ action, payload, eligible:[点击目标槽位], selected:[已选槽位] } */
   batchSelect: null,
+  /** 背包与仓库弹窗：是否打开，以及当前选中的物品键（seed:<id> / tool:<id> / harvest:<id>）。 */
+  inventoryModalOpen: false,
+  inventorySelectedKey: '',
+  /** 农贸市场页面状态：数据、筛选、发布表单与提交中标记。 */
+  market: null,
+  marketLoading: false,
+  marketError: '',
+  marketTab: 'seniority',
+  marketKind: '',
+  marketQuery: '',
+  marketFormOpen: false,
+  marketFormMode: 'seniority',
+  marketOfferKey: '',
+  marketWantKey: '',
+  marketQuantity: '1',
+  marketUnitPrice: '1',
+  marketWantQuantity: '1',
+  marketSubmitting: false,
+  marketSloganOpen: false,
+  marketSloganDraft: '',
+  marketSloganSaving: false,
   visit: null,
   visitSelectedSlot: null,
   visitTargetId: '',
@@ -65,6 +89,7 @@ export const state = {
   relandMessage: '',
   display: null,
   testMode: false,
+  uiFailed: false,
   preferences: { ...DEFAULT_PREFERENCES },
 };
 

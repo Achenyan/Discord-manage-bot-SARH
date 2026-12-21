@@ -4,9 +4,10 @@ import { FarmCrop } from './crops';
 import { FarmLandDef, getFarmLand } from './foundation';
 // ---------------- FS农场 · 种植 / 生长 / 采收 ----------------
 
-export type FarmStage = 'seedling' | 'growing' | 'flowering' | 'fruiting';
+export type FarmStage = 'seed' | 'seedling' | 'growing' | 'flowering' | 'fruiting' | 'wilted';
 export const FARM_STAGES: FarmStage[] = ['seedling', 'growing', 'flowering', 'fruiting'];
-export const FARM_STAGE_LABEL: Record<FarmStage, string> = { seedling: '幼苗期', growing: '生长期', flowering: '花期', fruiting: '结果期' };
+export const FARM_ORNAMENTAL_STAGES: FarmStage[] = ['seed', 'seedling', 'growing', 'flowering', 'fruiting', 'wilted'];
+export const FARM_STAGE_LABEL: Record<FarmStage, string> = { seed: '种子', seedling: '幼苗期', growing: '生长期', flowering: '花期', fruiting: '结果期', wilted: '枯萎期' };
 
 /** 种植默认从幼苗期开始；按配置的分钟数依次推进：幼苗→生长期→花期→结果期。0 表示不推进（停在当前阶段） */
 export interface FarmGrowth {
@@ -71,12 +72,20 @@ export function getFarmPlotLandForCrop<T extends FarmLandDef>(plot: Pick<FarmPlo
 export function getFarmPlotGrowthArgs(plot: FarmPlot, land: FarmLandDef): { land: FarmLandDef; speed: number; dryRatePct: number; opts: { waterTimes: Array<number | null>; needsWater: boolean; sunnyEvents: number[]; sunnyBonusPcts: number[]; dryGrowthRatePct: number; fertEvents: FarmFertBoostEvent[]; forceFruiting: boolean; floweringResetAt?: number } } {
   const effective = getFarmPlotLandForCrop(plot, land);
   const dryRatePct = parseFarmPlotLandSnapshot(plot.land_snapshot).dryGrowthRatePct ?? 50;
+  const waterTimes = parseFarmWaterTimes(plot.water_times);
+  // 省事改造Ⅰ：每个需水阶段（幼苗/生长/花期）进入时独立50%概率免浇水；确定性掷骰，
+  // 以地块实例+种植时间+长期轮次+回花期时间作种子，跨查询稳定且长期每轮重置后重新掷骰。
+  for (let stage = 0; stage < 3; stage++) {
+    if (waterTimes[stage] == null && farmLandStageRoll(plot, stage, 'water') < Math.max(0, Number(plot.tech_land_no_water_pct) || 0)) {
+      waterTimes[stage] = 1;
+    }
+  }
   return {
     land: effective,
     speed: effective.growthSpeedMultiplier,
     dryRatePct,
     opts: {
-      waterTimes: parseFarmWaterTimes(plot.water_times),
+      waterTimes,
       needsWater: effective.needsWater,
       sunnyEvents: parseFarmSunEvents(plot.weather_sun_events),
       sunnyBonusPcts: parseFarmSunBonusPcts(plot.weather_sun_bonus_pcts),
@@ -97,8 +106,27 @@ export function countFarmWeedUses(mask: unknown): number {
 }
 
 /** 实际用于产量计算的除草次数：红土地自动视为三阶段均完成（+30%），其他土地读取手动除草记录 */
-export function getFarmEffectiveWeedCount(land: Pick<FarmLandDef, 'autoWeed'> | null | undefined, mask: unknown): number {
-  return land?.autoWeed ? 3 : countFarmWeedUses(mask);
+export function getFarmEffectiveWeedCount(land: Pick<FarmLandDef, 'autoWeed'> | null | undefined, mask: unknown, plot?: Pick<FarmPlot, 'id' | 'planted_at' | 'long_term_harvest_count' | 'flowering_reset_at' | 'tech_land_auto_weed_pct'> | null): number {
+  return land?.autoWeed ? 3 : countFarmWeedUses(getFarmPlotEffectiveWeedMask(plot, mask));
+}
+
+/** 土地改造·省事改造Ⅲ：进入每个新阶段时独立概率自动获得该阶段除草加成（不写入 weed_mask）。 */
+export function getFarmPlotEffectiveWeedMask(plot: Pick<FarmPlot, 'id' | 'planted_at' | 'long_term_harvest_count' | 'flowering_reset_at' | 'tech_land_auto_weed_pct'> | null | undefined, rawMask: unknown): number {
+  let mask = Math.max(0, Math.trunc(Number(rawMask) || 0));
+  const pct = Math.max(0, Number(plot?.tech_land_auto_weed_pct) || 0);
+  if (!plot || pct <= 0) return mask;
+  for (let stage = 0; stage < 3; stage++) {
+    if (!(mask & (1 << stage)) && farmLandStageRoll(plot, stage, 'weed') < pct) mask |= 1 << stage;
+  }
+  return mask;
+}
+
+function farmLandStageRoll(plot: Pick<FarmPlot, 'id' | 'planted_at' | 'long_term_harvest_count' | 'flowering_reset_at'>, stage: number, kind: 'water' | 'weed'): number {
+  // 不包含 planted_at：离线模式会平移 planted_at 保持生长矩阵，若参与种子会导致离线前后免水/自动除草结果漂移。每次新种植是新的 farm_plots.id，长期每轮由计数/回花期时间区分。
+  const seed = `${kind}:${Number(plot.id) || 0}:${Number(plot.long_term_harvest_count) || 0}:${Number(plot.flowering_reset_at) || 0}:${stage}`;
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619);
+  return ((h >>> 0) / 4294967296) * 100;
 }
 
 /**
@@ -163,7 +191,8 @@ export function parseFarmFertBoostEvents(raw: unknown): FarmFertBoostEvent[] {
  * - forceFruiting：被大粪雨直接催到结果期。
  */
 export function getFarmGrowth(
-  crop: Pick<FarmCrop, 'grow_seedling_minutes' | 'grow_growing_minutes' | 'grow_flowering_minutes'>,
+  crop: Pick<FarmCrop, 'grow_seedling_minutes' | 'grow_growing_minutes' | 'grow_flowering_minutes'>
+    & Partial<Pick<FarmCrop, 'ornamental' | 'grow_seed_minutes' | 'grow_wither_minutes'>>,
   plantedAt: string,
   nowMs: number = Date.now(),
   speedMultiplier: number = 1,
@@ -171,7 +200,12 @@ export function getFarmGrowth(
 ): FarmGrowth {
   const factor = Number.isFinite(Number(speedMultiplier)) && Number(speedMultiplier) > 0 ? Number(speedMultiplier) : 1;
   const startMs = parseSqlUtc(plantedAt);
-  const mins = [Number(crop.grow_seedling_minutes) || 0, Number(crop.grow_growing_minutes) || 0, Number(crop.grow_flowering_minutes) || 0];
+  const ornamental = Number(crop.ornamental) === 1;
+  const stageNames = ornamental ? FARM_ORNAMENTAL_STAGES : FARM_STAGES;
+  const terminal = ornamental ? 5 : 3;
+  const mins = ornamental
+    ? [Number(crop.grow_seed_minutes) || 0, Number(crop.grow_seedling_minutes) || 0, Number(crop.grow_growing_minutes) || 0, Number(crop.grow_flowering_minutes) || 0, Number(crop.grow_wither_minutes) || 0]
+    : [Number(crop.grow_seedling_minutes) || 0, Number(crop.grow_growing_minutes) || 0, Number(crop.grow_flowering_minutes) || 0];
   const needsWater = !!opts?.needsWater;
   const waterTimes = Array.isArray(opts?.waterTimes) ? (opts!.waterTimes as Array<number | null>) : [];
   const sunnyFallbackPct = Number.isFinite(Number(opts?.sunnyBonusPct)) ? Math.max(0, Number(opts?.sunnyBonusPct)) : 50;
@@ -185,7 +219,7 @@ export function getFarmGrowth(
   const dryRate = Number.isFinite(Number(opts?.dryGrowthRatePct)) ? Math.max(0.01, Math.min(1, Number(opts?.dryGrowthRatePct) / 100)) : 0.5;
   const fertEvents = Array.isArray(opts?.fertEvents) ? (opts!.fertEvents as FarmFertBoostEvent[]).map((e) => ({ at: Number(e.at), minutes: Number(e.minutes), ...(e.itemId !== undefined ? { itemId: Number(e.itemId) } : {}) })).filter((e) => Number.isFinite(e.at) && e.at > 0 && Number.isFinite(e.minutes) && e.minutes > 0).sort((x, y) => x.at - y.at) : [];
   const dryBreaches: number[] = [];
-  if (opts?.forceFruiting) return { stage: 'fruiting', stageIndex: 3, nextAtMs: null, remainMs: 0, dry: false, dryBreaches, stageStartedAtMs: null };
+  if (opts?.forceFruiting) return { stage: 'fruiting', stageIndex: ornamental ? 4 : 3, nextAtMs: null, remainMs: 0, dry: false, dryBreaches, stageStartedAtMs: null };
   let i = 0;
   let t = startMs;
   let stageStartMs: number | null = startMs;
@@ -196,18 +230,18 @@ export function getFarmGrowth(
   // 被偷菜后从指定时间重新开始花期（之前的生长/肥料时间跳过，晴天永久加成仍保留）
   const resetMs = Number(opts?.floweringResetAt) || 0;
   if (resetMs > startMs) {
-    i = 2;
+    i = ornamental ? 3 : 2;
     t = resetMs;
     stageStartMs = resetMs;
     while (fi < fertEvents.length && fertEvents[fi].at <= t) fi++;
   }
   while (si < sunnyEvents.length && sunnyEvents[si] <= t) { sunnyMul *= sunnyRates[si] ?? 1; si++; }
   for (;;) {
-    if (i >= 3) return { stage: 'fruiting', stageIndex: 3, nextAtMs: null, remainMs: 0, dry: false, dryBreaches, stageStartedAtMs: stageStartMs };
+    if (i >= terminal) return { stage: stageNames[terminal], stageIndex: terminal, nextAtMs: null, remainMs: 0, dry: false, dryBreaches, stageStartedAtMs: stageStartMs };
     const m = mins[i];
     if (!(m > 0)) {
       // 未配置 / 0 = 不推进：停在当前阶段
-      return { stage: FARM_STAGES[i], stageIndex: i, nextAtMs: null, remainMs: 0, dry: needsWater && waterTimes[i] == null, dryBreaches, stageStartedAtMs: stageStartMs };
+      return { stage: stageNames[i], stageIndex: i, nextAtMs: null, remainMs: 0, dry: needsWater && waterTimes[i] == null, dryBreaches, stageStartedAtMs: stageStartMs };
     }
     let work = m * 60000;
     // 在本时刻及之前到达的肥料：按基础生长分钟直接跳过进度（可跨越多个阶段）
@@ -217,7 +251,7 @@ export function getFarmGrowth(
     }
     // 肥料造成的跨越：起始阶段仍按当时是否干涸结算；被一次肥料直接越过、从未实际停留的中间阶段不记干涸减产。
     let fertilizerCrossedStages = 0;
-    while (done >= work && i < 3) {
+    while (done >= work && i < terminal) {
       // 施肥/溢出进度跨阶段时，若本阶段仍是干涸状态就记一次“干涸跨阶段”
       const wtRawSkip = waterTimes[i];
       const wtSkip = (wtRawSkip != null && Number.isFinite(Number(wtRawSkip))) ? Number(wtRawSkip) : null;
@@ -227,14 +261,14 @@ export function getFarmGrowth(
       done -= work;
       i++;
       stageStartMs = t;
-      if (i >= 3) return { stage: 'fruiting', stageIndex: 3, nextAtMs: null, remainMs: 0, dry: false, dryBreaches, stageStartedAtMs: stageStartMs };
+      if (i >= terminal) return { stage: stageNames[terminal], stageIndex: terminal, nextAtMs: null, remainMs: 0, dry: false, dryBreaches, stageStartedAtMs: stageStartMs };
       const m2 = mins[i];
       if (!(m2 > 0)) {
-        return { stage: FARM_STAGES[i], stageIndex: i, nextAtMs: null, remainMs: 0, dry: needsWater && waterTimes[i] == null, dryBreaches, stageStartedAtMs: stageStartMs };
+        return { stage: stageNames[i], stageIndex: i, nextAtMs: null, remainMs: 0, dry: needsWater && waterTimes[i] == null, dryBreaches, stageStartedAtMs: stageStartMs };
       }
       work = m2 * 60000;
     }
-    if (i >= 3) return { stage: 'fruiting', stageIndex: 3, nextAtMs: null, remainMs: 0, dry: false, dryBreaches, stageStartedAtMs: stageStartMs };
+    if (i >= terminal) return { stage: stageNames[terminal], stageIndex: terminal, nextAtMs: null, remainMs: 0, dry: false, dryBreaches, stageStartedAtMs: stageStartMs };
     const wtRaw = waterTimes[i];
     const wt = (wtRaw != null && Number.isFinite(Number(wtRaw))) ? Number(wtRaw) : null;
     const wet = !needsWater || (wt != null && wt <= t);
@@ -254,7 +288,7 @@ export function getFarmGrowth(
         done = 0;
         continue;
       }
-      return { stage: FARM_STAGES[i], stageIndex: i, nextAtMs: tFull, remainMs: tFull - nowMs, dry: needsWater && waterTimes[i] == null, dryBreaches, stageStartedAtMs: stageStartMs };
+      return { stage: stageNames[i], stageIndex: i, nextAtMs: tFull, remainMs: tFull - nowMs, dry: needsWater && waterTimes[i] == null, dryBreaches, stageStartedAtMs: stageStartMs };
     }
     // 到下一个事件时间：按当前速度累计自然生长量，随后循环顶部处理事件（晴天/施肥/浇水在下一轮重新算速率）
     done += (nextEvent - t) * rate;
@@ -273,10 +307,12 @@ export function getFarmGrowthForPlot(crop: FarmCrop, plot: FarmPlot, nowMs: numb
 
 export function getFarmStageEmoji(crop: FarmCrop, stage: FarmStage): string {
   switch (stage) {
+    case 'seed': return crop.emoji || '';
     case 'seedling': return crop.emoji_seedling || '';
     case 'growing': return crop.emoji_growing || '';
     case 'flowering': return crop.emoji_flowering || '';
     case 'fruiting': return crop.emoji_fruiting || '';
+    case 'wilted': return '';
   }
 }
 
@@ -319,7 +355,8 @@ export function getFarmHarvestAmount(crop: FarmCrop, land?: Pick<FarmLandDef, 'h
   const mul = Number(land?.harvestMultiplier);
   const factor = Number.isFinite(mul) && mul > 0 ? mul : 1;
   const weed = Math.max(0, Math.min(3, Math.trunc(Number(ctx?.weedCount) || 0)));
-  const fertPct = Math.max(0, Number(ctx?.fertilizerPct) || 0);
+  // 腐烂花朵可把肥料加成压到负数：允许负数进加算池（下限 -100 防塌缩），最终产量仍保底 1。
+  const fertPct = Math.max(-100, Number(ctx?.fertilizerPct) || 0);
   const weedPctRaw = Number(ctx?.weedBonusPct);
   const weedPct = Number.isFinite(weedPctRaw) && weedPctRaw >= 0 ? Math.min(100000, weedPctRaw) : 10;
   const techYieldPct = Math.max(0, Number(ctx?.techYieldPct) || 0);
@@ -394,12 +431,22 @@ export interface FarmPlot {
   mutation_quantity?: number;
   /** 本次结果期是否已经判定过道具化变异（0=未判定，1=已判定；被偷回退花期后重置） */
   mutation_rolled?: number;
+  /** 食物效果写入的最终产量倍率（种下/除草/施肥触发，多次触发相乘；默认 1）。 */
+  food_yield_mult?: number;
   /** 长期作物已累计收获次数：首收前=0，每次主人收获/偷菜当次长期收获后+1；首收+5轮重收，共最多6次 */
   long_term_harvest_count?: number;
   /** 科技树已解锁「生长速度」合计%（listFarmPlots/getFarmPlot 临时附加，不入库） */
   tech_tree_growth_pct?: number;
   /** 科技树已解锁「产量提升」合计%（listFarmPlots/getFarmPlot 临时附加，不入库） */
   tech_tree_yield_pct?: number;
+  /** 土地改造·肥力加强：土地自身收获倍率加成百分点（临时附加，不入库；同类只取最高阶） */
+  tech_land_harvest_bonus_pct?: number;
+  /** 土地改造·省事改造Ⅰ：每个需水阶段的免浇水概率%（临时附加） */
+  tech_land_no_water_pct?: number;
+  /** 土地改造·省事改造Ⅲ：每个阶段自动除草概率%（临时附加） */
+  tech_land_auto_weed_pct?: number;
+  /** 土地改造·省事改造Ⅱ：完整收获留存1颗种子概率%（临时附加） */
+  tech_land_seed_retention_pct?: number;
 }
 
 export interface FarmPlotBuff {

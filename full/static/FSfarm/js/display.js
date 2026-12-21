@@ -49,6 +49,10 @@ export function realDuration(ms) {
 export function cropName(cropId) {
   return state.bootstrap?.crops?.find((c) => c.id === cropId)?.name || cropId || t('errors.noCrop');
 }
+export function cropFruitName(cropId) {
+  const c = state.bootstrap?.crops?.find((x) => x.id === cropId);
+  return c?.fruitName || c?.name || cropId || t('errors.noCrop');
+}
 export function shopItemName(itemId) {
   return state.bootstrap?.shopItems?.find((i) => i.id === itemId)?.name || itemId || t('errors.unknownTool');
 }
@@ -75,6 +79,7 @@ export function shopItemIcon(item) {
   if (item.icon) return item.icon;
   if (item.category === 'SEED') return seedIcon(item.cropId);
   if (item.category === 'FARM_TOOL') return toolIcon(item.id);
+  if (item.category === 'FARM_FOOD') return uiIcons().fruitFallback || '';
   if (item.category === 'FARM_RECYCLE') return uiIcons().fruitFallback || '';
   return uiIcons().normalFertilizer || '';
 }

@@ -312,9 +312,12 @@ async function buildPublicStock(env: Env, gid: string): Promise<Response> {
   return json({ ok: true, base: STOCK_BASE, unit: '资历', points, fee_percent: fee, news, sectors, fs }, 200);
 }
 
-/** 推进（任何标的）后统一处理：强平 → 爆仓瓜分下注 → 播报 → 到期下注结算 */
-async function runStockSettlements(env: Env, gid: string, channel: string, symbols?: string[]): Promise<number> {
+type StockSettlementRun = { liquidated: number; settledBets: number; errors: string[] };
+/** 推进（任何标的）后统一处理：强平 → 爆仓瓜分下注 → 播报 → 到期下注结算；并记录最新走势点已发生结算/失败，禁止回滚造成资产与价格不一致。 */
+async function runStockSettlements(env: Env, gid: string, channel: string, symbols?: string[]): Promise<StockSettlementRun> {
   let liquidated = 0;
+  let settledBets = 0;
+  const errors: string[] = [];
   try {
     const liq = await forceLiquidateShorts(env, gid, symbols);
     liquidated = liq.liquidated;
@@ -326,13 +329,28 @@ async function runStockSettlements(env: Env, gid: string, channel: string, symbo
     if (channel && items.length) await broadcastLiquidations(env, channel, items).catch(() => null);
   } catch (e) {
     console.error('[stock] liquidation error', e);
+    errors.push('强平处理失败');
   }
   try {
-    await settleDueBets(env, gid, symbols);
+    const settled = await settleDueBets(env, gid, symbols);
+    settledBets = Number(settled.settled) || 0;
   } catch (e) {
     console.error('[stock] settle bets error', e);
+    errors.push('到期下注结算失败');
   }
-  return liquidated;
+  if (liquidated > 0 || settledBets > 0 || errors.length > 0) {
+    let syms = [...new Set((symbols || []).map((s) => String(s || MAIN_SYMBOL)))];
+    if (!syms.length) {
+      const rows = await env.DB.prepare('SELECT DISTINCT symbol FROM stock_points WHERE guild_id = ?').bind(gid).all<{ symbol?: string }>().catch(() => ({ results: [] as Array<{ symbol?: string }> }));
+      syms = (rows.results ?? []).map((r) => String(r.symbol || MAIN_SYMBOL));
+    }
+    for (const sym of syms) {
+      await env.DB.prepare(`UPDATE stock_points SET settlements = settlements + ?, settlement_failed = CASE WHEN ? THEN 1 ELSE settlement_failed END
+        WHERE guild_id = ? AND symbol = ? AND seq = (SELECT MAX(seq) FROM stock_points WHERE guild_id = ? AND symbol = ?)`)
+        .bind(liquidated + settledBets > 0 ? 1 : 0, errors.length > 0 ? 1 : 0, gid, sym, gid, sym).run().catch((e) => console.error('[stock] mark settlement point error', e));
+    }
+  }
+  return { liquidated, settledBets, errors };
 }
 
 /** POST /api/stock/advance —— 按输入的 -/+数字 推进一次走势，可附带新闻 */
@@ -374,7 +392,9 @@ export async function runStockBucketFallback(env: Env): Promise<number> {
   if (!r.applied.length) return 0;
   const channel = await getBroadcastChannel(env.DB, gid);
   const symbols = r.applied.map((a) => a.symbol);
-  const liquidated = await runStockSettlements(env, gid, channel, symbols).catch(() => 0);
+  const settlement = await runStockSettlements(env, gid, channel, symbols).catch((e) => ({ liquidated: 0, settledBets: 0, errors: [String(e)] }));
+  const liquidated = settlement.liquidated;
+  if (settlement.errors.length) console.error('[stock] fallback settlement partial failure', settlement.errors);
   try {
     await addStockPushLog(env.DB, gid, {
       bucketStart: r.bucketStart,
@@ -432,28 +452,32 @@ export async function handleStockAdvance(request: Request, env: Env): Promise<Re
   const r = await advanceStock(env.DB, gid, delta, advSymbol, advBase);
   if (!r.ok) return json({ ok: false, error: r.error, base: advBase, points: r.series }, 400);
   const now = r.series[r.series.length - 1]?.value ?? prev;
+  const warnings: string[] = [];
   // 价格变了：重渲染该标的的走势图快照（失败不影响主流程）
   await saveChartSnapshot(env, gid, advSymbol, advBase).catch(() => null);
-  if (news.text) await addStockNews(env.DB, gid, 'TREND', news.text, { delta });
-  await addAudit(env.DB, {
-    actor_id: g.moderator.discord_id,
-    actor_name: g.moderator.username,
-    action: 'STOCK_ADVANCE',
-    detail: `${advSymbol === FS_SYMBOL ? 'FS大盘' : '股票'}推进 ${delta >= 0 ? '+' : ''}${delta}：${prev} → ${now}${news.text ? '（附新闻）' : ''}`,
-  });
+  if (news.text) {
+    try { await addStockNews(env.DB, gid, 'TREND', news.text, { delta }); }
+    catch (e) { warnings.push('新闻保存失败'); console.error('[stock] advance news error', e); }
+  }
+  try {
+    await addAudit(env.DB, {
+      actor_id: g.moderator.discord_id,
+      actor_name: g.moderator.username,
+      action: 'STOCK_ADVANCE',
+      detail: `${advSymbol === FS_SYMBOL ? 'FS大盘' : '股票'}推进 ${delta >= 0 ? '+' : ''}${delta}：${prev} → ${now}${news.text ? '（附新闻）' : ''}`,
+    });
+  } catch (e) { warnings.push('审计记录失败'); console.error('[stock] advance audit error', e); }
   const newsList = await listStockNews(env.DB, gid, 20);
   const channel = await getBroadcastChannel(env.DB, gid);
   if (channel) {
     await broadcastPrice(env, channel, prev, now, news.text || (newsList[0]?.content ?? ''), advSymbol === FS_SYMBOL ? FS_NAME : MAIN_NAME).catch(() => null);
   }
-  let liquidated = 0;
-  try {
-    // 只有这个标的价格变了，才检查它的空头
-    liquidated = await runStockSettlements(env, gid, channel, [advSymbol]);
-  } catch (e) {
-    console.error('[stock] settlement error', e);
+  // 只有这个标的价格变了，才检查它的空头/下注；结算失败时明确告知“价格已推进”，不回滚价格也不谎报 ok。
+  const settlement = await runStockSettlements(env, gid, channel, [advSymbol]).catch((e) => ({ liquidated: 0, settledBets: 0, errors: [String(e)] }));
+  if (settlement.errors.length) {
+    return json({ ok: false, advanced: true, error: `价格已推进，但部分结算失败：${settlement.errors.join('；')}。该走势点已标记为结算异常，禁止直接回滚，请检查日志后手动处理。`, base: advBase, points: r.series, news: newsList, liquidated: settlement.liquidated, warnings }, 500);
   }
-  return json({ ok: true, base: STOCK_BASE, points: r.series, news: newsList, liquidated });
+  return json({ ok: true, base: advBase, points: r.series, news: newsList, liquidated: settlement.liquidated, warnings });
 }
 
 /** POST /api/stock/rollback —— 回滚一次推进（删除最新走势点） */
@@ -923,7 +947,8 @@ export async function handleSectorPush(request: Request, env: Env): Promise<Resp
   const channel = await getBroadcastChannel(env.DB, gid);
   // 只检查本次推送涉及的板块，别把大盘的空头也判一遍
   const pushedSymbols = r.details.filter((d) => d.status === 'applied').map((d) => d.symbol);
-  const liquidated = await runStockSettlements(env, gid, channel, pushedSymbols).catch(() => 0);
+  const settlement = await runStockSettlements(env, gid, channel, pushedSymbols).catch((e) => ({ liquidated: 0, settledBets: 0, errors: [String(e)] }));
+  const liquidated = settlement.liquidated;
   // 价格变动后重渲染走势图快照（每个标的一张，失败不影响推送结果）
   {
     const baseMap = new Map<string, number>();
@@ -947,6 +972,9 @@ export async function handleSectorPush(request: Request, env: Env): Promise<Resp
     });
   } catch (e) {
     console.error('[stock] push log error', e);
+  }
+  if (settlement.errors.length) {
+    return json({ ok: false, advanced: true, error: `板块价格已生效，但部分结算失败：${settlement.errors.join('；')}。对应走势点已标记为结算异常，禁止直接回滚，请检查日志后手动处理。`, bucket_start: bucket, applied: r.applied, skipped: r.skipped, liquidated }, 500);
   }
   return json({ ok: true, bucket_start: bucket, applied: r.applied, skipped: r.skipped, liquidated });
 }

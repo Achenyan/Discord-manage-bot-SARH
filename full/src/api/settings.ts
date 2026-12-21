@@ -91,6 +91,24 @@ export async function handleSaveSettings(request: Request, env: Env): Promise<Re
     cfg.stock_trade_rate_limit = String(l);
   }
 
+  // 预校验所有会在后续返回 400 的配置，确保任何 400 都发生在第一次写库之前。
+  if (['llm_longyu_prompt', 'llm_yubagu_prompt', 'llm_doubao_prompt', 'llm_base_url'].some((k) => k in b)) {
+    for (const [key, label] of [['llm_longyu_prompt', '龙语提示词'], ['llm_yubagu_prompt', '鱼八股提示词'], ['llm_doubao_prompt', '豆包腔提示词']] as const) {
+      if (!(key in b)) continue;
+      const text = String(b[key] ?? '').replace(/\r\n?/g, '\n');
+      if (text.length > 20000) return jsonError(400, `${label}过长（最多 20000 字符）`);
+      if (!text.trim()) return jsonError(400, `${label}不能为空；要改回默认请重新填写默认提示词`);
+    }
+    if ('llm_base_url' in b) {
+      const u = String(b.llm_base_url ?? '').trim() || 'https://api.deepseek.com/v1';
+      if (!/^https?:\/\//i.test(u)) return jsonError(400, 'API Base URL 须以 http:// 或 https:// 开头');
+    }
+  }
+  if ('claude_regex' in b) {
+    const err = validateCustomRegexes(String(b.claude_regex ?? '').replace(/\r\n?/g, '\n'));
+    if (err) return jsonError(400, err);
+  }
+
   if (Object.keys(cfg).length) await setBotConfig(env.DB, cfg);
   if (cfg.stock_trade_rate_window !== undefined || cfg.stock_trade_rate_limit !== undefined) {
     await addAudit(env.DB, {

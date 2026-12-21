@@ -1,7 +1,7 @@
 {
   "id": "brewing-assets",
-  "title": "酿酒素材库存",
-  "status": "仅素材入库，酿酒玩法与数值待定",
+  "title": "酿酒与酒瓶素材库存",
+  "status": "素材已启用：用于acy测试服酿酒桶「小麦酿酒」产物；领取进入作坊专用库存，暂未开放使用效果",
   "createdAt": "2026-12-20",
   "items": [
     {
@@ -18,7 +18,9 @@
     {
       "id": "wine_bottle_lafite_1944_82",
       "name": "1944+82年拉菲",
-      "aliases": ["1944+82年拉菲葡萄酒"],
+      "aliases": [
+        "1944+82年拉菲葡萄酒"
+      ],
       "type": "wine_product",
       "file": "wine_bottle_lafite_1944_82.png",
       "width": 128,
@@ -59,6 +61,39 @@
       "bytes": 2745,
       "sha256": "1631dbb81d5467807dc2f62b19599bb31c149e9772fe30c58f59641d6496e0b7",
       "source": "用户上传：indescribable_food.png"
+    },
+    {
+      "id": "beer_bottle_qingniao",
+      "name": "青鸟啤酒",
+      "type": "beer_product",
+      "file": "beer_bottle_qingniao.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 1553,
+      "sha256": "ba4beec3b78a5f6376057d1a3fbc8bcb8d681ece4b9fd925e6aa1e8b1a0c5640",
+      "source": "svg素材/02_农资与园艺工具/beer_bottle_icons/png/beer_bottle_qingniao.png"
+    },
+    {
+      "id": "beer_bottle_yongchuang",
+      "name": "勇闯地府",
+      "type": "beer_product",
+      "file": "beer_bottle_yongchuang.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 1624,
+      "sha256": "cf02d8fd60a0139dc063a65643be6c0a682d92fcc62709533e8b81899d655fd3",
+      "source": "svg素材/02_农资与园艺工具/beer_bottle_icons/png/beer_bottle_yongchuang.png"
+    },
+    {
+      "id": "beer_bottle_wusu",
+      "name": "夺命大乌苏",
+      "type": "beer_product",
+      "file": "beer_bottle_wusu.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 1764,
+      "sha256": "5a761c8f1b8c9e659478031bb1163cc32b87a7122b9635b56a367624f8daea12",
+      "source": "svg素材/02_农资与园艺工具/beer_bottle_icons/png/beer_bottle_wusu.png"
     }
   ]
 }

@@ -1,0 +1,78 @@
+{
+  "id": "land-asset-library",
+  "title": "土地素材库",
+  "status": "已启用：4×4三土地拓展版用于土地改造·土地扩展，1×4花坛用于特殊改造Ⅲ（仅acy测试服）",
+  "enabled": true,
+  "createdAt": "2026-12-20",
+  "note": "4张素材已由土地改造科技树启用：土地扩展解锁后按玩家当前黄/红/黑土地切换到对应4x4地图并增加12-15号地；特殊改造Ⅲ解锁后主农场显示独立1x4花坛（固定红土地属性，不可巨大化）。当前正式服尚未部署本轮科技树效果。",
+  "items": [
+    {
+      "id": "yellow_land_map_4x4",
+      "name": "黄土地 4×4 拓展版",
+      "kind": "land_map_4x4",
+      "file": "yellow_land_map_4x4.png",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 52132,
+      "sha256": "0058e37c69962479e786cfc4e37183e770c4e6e738b9fa647ea4184222f18ccc",
+      "slots": {
+        "rows": 4,
+        "columns": 4,
+        "count": 16
+      },
+      "source": "svg素材/04_场景与地形建筑/maps_4x4/png/yellow_land_map_4x4.png",
+      "enabled": true
+    },
+    {
+      "id": "red_land_map_4x4",
+      "name": "红土地 4×4 拓展版",
+      "kind": "land_map_4x4",
+      "file": "red_land_map_4x4.png",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 63288,
+      "sha256": "e5befd9fa077ed814ce8796a6a0fbb5413895165cca83ece5f01592e34bc5492",
+      "slots": {
+        "rows": 4,
+        "columns": 4,
+        "count": 16
+      },
+      "source": "svg素材/04_场景与地形建筑/maps_4x4/png/red_land_map_4x4.png",
+      "enabled": true
+    },
+    {
+      "id": "black_land_map_4x4",
+      "name": "黑土地 4×4 拓展版",
+      "kind": "land_map_4x4",
+      "file": "black_land_map_4x4.png",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 48175,
+      "sha256": "c442e051e61feede465a797563277a66bd3aadb5ec3a4d41f7378bf314a4482e",
+      "slots": {
+        "rows": 4,
+        "columns": 4,
+        "count": 16
+      },
+      "source": "svg素材/04_场景与地形建筑/maps_4x4/png/black_land_map_4x4.png",
+      "enabled": true
+    },
+    {
+      "id": "flowerbed",
+      "name": "花坛 · 1×4 通用花坛",
+      "kind": "flowerbed_1x4",
+      "file": "flowerbed.png",
+      "width": 1024,
+      "height": 256,
+      "bytes": 19411,
+      "sha256": "20d1f2f5b90b2f78f5b94de21676fcd43a882d75ea47c248c75b8c6f81008d3f",
+      "slots": {
+        "rows": 1,
+        "columns": 4,
+        "count": 4
+      },
+      "source": "svg素材/04_场景与地形建筑/flowerbed/png/flowerbed.png",
+      "enabled": true
+    }
+  ]
+}

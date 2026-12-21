@@ -111,6 +111,16 @@ const FARM_TOOL_KIND_META = {
   GOLDEN_WATERING_CAN: { label: '金水壶', effect: '农场主页刷新旁可一键给所有可浇水的自有作物浇水；永久持有、不消耗' },
   GOLDEN_GLOVES: { label: '金手套', effect: '农场主页刷新旁可一键给所有可除草的自有作物除草（每块最终产量 +10%）；永久持有、不消耗' },
   GOLDEN_WHEELBARROW: { label: '金独轮车', effect: '可偷普通结果期作物；也可偷巨大化作物，偷后变为四株花期的对应小作物（四格清空为干净花期、不额外减产）；永久持有、不消耗' },
+  GOLDEN_SHOVEL: { label: '金铲子', effect: '可一键清除枯死/被偷/被摧毁的作物；永久持有、不消耗' },
+  RADIO: { label: '收音机', effect: '显示天气并减少恶劣天气影响；永久持有、不消耗' },
+  MOWER: { label: '小推车', effect: '农场移动/经营辅助农具；永久持有、不消耗' },
+  BASIN: { label: '屎盆子', effect: '农场经营辅助农具；永久持有、不消耗' },
+  SEED_BAG: { label: '种子袋', effect: '农场播种辅助农具；永久持有、不消耗' },
+  TV: { label: '电视机', effect: '农场展品/永久农具；可在展台展示复古电视机' },
+  DIAMOND_HOE: { label: '钻石锄头', effect: '农场耕作辅助农具；永久持有、不消耗' },
+  POTATO_MINE: { label: '土豆地雷', effect: '农场防御/惊吓辅助农具；永久持有、不消耗' },
+  HERBICIDE_SPRAY: { label: '除草剂', effect: '农场除草辅助农具；消耗品/按实际库存使用' },
+  KOUJIAO_SAKE: { label: '玖弦口嚼酒', effect: '对普通作物任意生长阶段或普通巨大化使用，直接道具化并使当刻预计产量提高50%' },
 };
 
 /** 当前偷菜减产比例（读后台实时数值，未加载时回退新默认值 25%） */
@@ -126,21 +136,36 @@ function farmToolKindMeta(kind) {
   }
   return FARM_TOOL_KIND_META[key] || { label: '农具', effect: '未配置效果' };
 }
+function ensureFarmToolKindOption(kind) {
+  const sel = $('#fs-tool-kind');
+  if (!sel || !kind) return;
+  if (![...sel.options].some((o) => o.value === kind)) {
+    const opt = document.createElement('option');
+    opt.value = kind;
+    opt.textContent = `${kind}（当前值，未知农具）`;
+    sel.appendChild(opt);
+  }
+  sel.value = kind;
+}
 
 function farmShopRowsHtml() {
   const items = state.farmShopItems || [];
   const rows = items.map((i) => {
     const isSeed = i.item_type === 'SEED';
     const isRec = i.item_type === 'FARM_RECYCLE';
+    const isFood = i.item_type === 'FARM_FOOD';
     const toolKind = String(i.tool_kind || 'FERTILIZER').trim().toUpperCase();
     const toolMeta = farmToolKindMeta(toolKind);
-    const typeLabel = isSeed ? '种子' : (isRec ? '粮食回收' : `农具 · ${toolMeta.label}`);
+    const typeLabel = isSeed ? '种子' : (isRec ? '粮食回收' : (isFood ? '食材采购' : `农具 · ${toolMeta.label}`));
     let priceText = '';
     let contentText = '';
     if (isSeed) {
       const crop = (state.farmShopCrops || []).find((x) => Number(x.id) === Number(i.seed_crop_id));
       priceText = i.price > 0 ? i.price + ' 资历' : '未设价';
       contentText = `${i.seed_emoji || (crop && crop.emoji) || ''} → ${crop ? esc(crop.name) : ('作物#' + i.seed_crop_id)}`;
+    } else if (isFood) {
+      priceText = i.price > 0 ? i.price + ' 资历' : '未设价';
+      contentText = '可放入农场作坊工作站，效果等同于作物果实';
     } else if (isRec) {
       priceText = (i.costs && i.costs.length)
         ? i.costs.map((c) => {
@@ -202,14 +227,15 @@ function farmShopSectionHtml() {
     <div class="form-hint" style="margin-top:10px">新增商品：填写下方字段后点「保存商品」。修改已有商品：先点表格里的「编辑」载入，再改字段后保存。</div>
     <div class="filters" style="margin-top:8px;align-items:center;flex-wrap:wrap">
       <select id="fs-type" onchange="onFarmShopTypeChange()">
-        <option value="SEED">种子</option>
-        <option value="FARM_TOOL">农具（肥料 / 独轮手推车 / 金农具）</option>
-        <option value="FARM_RECYCLE">粮食回收</option>
+            <option value="SEED">种子</option>
+            <option value="FARM_TOOL">农具（肥料 / 独轮手推车 / 金农具）</option>
+            <option value="FARM_FOOD">食材采购</option>
+            <option value="FARM_RECYCLE">粮食回收</option>
       </select>
       <input id="fs-name" placeholder="商品名称" style="flex:1.2;min-width:140px">
       <input id="fs-price" type="number" min="0" step="1" placeholder="价格(资历,0=不收)" style="width:170px">
       <input id="fs-tool-jishi" type="number" min="0" step="0.5" placeholder="鸡屎价格(斤,0=不收)" style="width:200px;display:none">
-      <select id="fs-tool-kind" onchange="onFarmShopTypeChange()" style="width:180px;display:none"><option value="FERTILIZER">肥料</option><option value="WHEELBARROW">独轮手推车</option><option value="GOLDEN_HOE">金锄头</option><option value="GOLDEN_WATERING_CAN">金水壶</option><option value="GOLDEN_GLOVES">金手套</option><option value="GOLDEN_WHEELBARROW">金独轮车</option></select>
+      <select id="fs-tool-kind" onchange="onFarmShopTypeChange()" style="width:220px;display:none"><option value="FERTILIZER">肥料</option><option value="WHEELBARROW">独轮手推车</option><option value="GOLDEN_HOE">金锄头</option><option value="GOLDEN_WATERING_CAN">金水壶</option><option value="GOLDEN_GLOVES">金手套</option><option value="GOLDEN_WHEELBARROW">金独轮车</option><option value="GOLDEN_SHOVEL">金铲子</option><option value="RADIO">收音机</option><option value="MOWER">小推车</option><option value="BASIN">屎盆子</option><option value="SEED_BAG">种子袋</option><option value="TV">电视机</option><option value="DIAMOND_HOE">钻石锄头</option><option value="POTATO_MINE">土豆地雷</option><option value="HERBICIDE_SPRAY">除草剂</option><option value="KOUJIAO_SAKE">玖弦口嚼酒</option></select>
       <input id="fs-tool-emoji" placeholder="农具符号表情" style="width:200px;display:none">
       <input id="fs-tool-growth" type="number" min="0" step="1" placeholder="生长增快(分钟,0=无)" style="width:210px;display:none">
       <input id="fs-tool-yield" type="number" min="0" step="1" placeholder="产量提升(%,0=无)" style="width:190px;display:none">
@@ -251,10 +277,11 @@ function onFarmShopTypeChange() {
   const seed = type === 'SEED';
   const rec = type === 'FARM_RECYCLE';
   const tool = type === 'FARM_TOOL';
+  const food = type === 'FARM_FOOD';
   const toolKind = (($('#fs-tool-kind') || {}).value || 'FERTILIZER');
   const recReward = (($('#fs-rec-reward') || {}).value || 'ROLE');
   const show = (id, v) => { const el = $('#' + id); if (el) el.style.display = v ? '' : 'none'; };
-  show('fs-price', seed || tool);
+  show('fs-price', seed || tool || food);
   show('fs-tool-kind', tool);
   show('fs-tool-jishi', tool);
   show('fs-tool-emoji', tool);
@@ -279,11 +306,11 @@ function editFarmShopItem(id) {
   const set = (sid, v) => { const el = $('#' + sid); if (el) el.value = v; };
   set('fs-name', it.name || '');
   set('fs-price', it.price > 0 ? it.price : '');
-  if ($('#fs-type')) $('#fs-type').value = (it.item_type === 'FARM_RECYCLE' || it.item_type === 'FARM_TOOL') ? it.item_type : 'SEED';
+  if ($('#fs-type')) $('#fs-type').value = (it.item_type === 'FARM_RECYCLE' || it.item_type === 'FARM_TOOL' || it.item_type === 'FARM_FOOD') ? it.item_type : 'SEED';
   set('fs-rec-reward', Number(it.reward_seniority) > 0 ? 'SENIORITY' : 'ROLE');
   set('fs-rec-seniority', Number(it.reward_seniority) > 0 ? it.reward_seniority : '');
   set('fs-role', it.role_id || '');
-  set('fs-tool-kind', it.tool_kind || 'FERTILIZER');
+  ensureFarmToolKindOption(String(it.tool_kind || 'FERTILIZER').trim().toUpperCase());
   set('fs-tool-jishi', Number(it.jishi_price) > 0 ? it.jishi_price : '');
   set('fs-tool-emoji', it.tool_emoji || '');
   set('fs-tool-growth', Number(it.tool_growth_minutes) > 0 ? it.tool_growth_minutes : '');
@@ -343,6 +370,8 @@ async function saveFarmShopItem() {
   if (itemType === 'SEED') {
     if (!Number.isInteger(price) || price <= 0) { toast('种子价格须为正整数（资历）', 'err'); return; }
     if (!(seedCropId > 0)) { toast('种子请选择对应的作物', 'err'); return; }
+  } else if (itemType === 'FARM_FOOD') {
+    if (!Number.isInteger(price) || price <= 0) { toast('食材价格须为正整数（资历）', 'err'); return; }
   } else if (itemType === 'FARM_RECYCLE') {
     if (recRewardType === 'SENIORITY') {
       if (!Number.isInteger(recSeniority) || recSeniority <= 0) { toast('奖励资历数量须为正整数', 'err'); return; }

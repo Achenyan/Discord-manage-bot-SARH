@@ -25,6 +25,8 @@ export const FARM_CROP_REGISTRY: readonly FarmCropRegistryEntry[] = [
   { key: 'cabbage', name: '大白菜', row: 3, iconSeed: 'cabbage_01_seed.png', iconFruit: 'cabbage.png', fruitEmojiName: 'cabbage', fruitEmojiId: '1582618183645532292', aliases: ['白菜'], backgroundKey: 'cabbage', backgroundPriority: 2 },
   { key: 'grape', name: '葡萄', row: 4, iconSeed: 'grape_01_seed.png', iconFruit: 'grape_fruiting.png', fruitEmojiName: 'grape_05_fruiting', fruitEmojiId: '1583211796372783255', gmaxStatueDirect: true, goldenExhibitDirect: true },
   { key: 'lemon', name: '柠檬', row: 5, iconSeed: 'lemon_01_seed.png', iconFruit: 'lemon_fruiting.png', fruitEmojiName: 'lemon_05_fruiting', fruitEmojiId: '1583211880737017976', gmaxStatueDirect: true, goldenExhibitDirect: true },
+  { key: 'pumpkin', name: '南瓜', row: 6, iconSeed: 'pumpkin_01_seed.png', iconFruit: 'pumpkin_fruit.png', fruitEmojiName: 'pumpkin_fruit', fruitEmojiId: '1584219353564451039', gmaxStatueDirect: true, goldenExhibitDirect: true },
+  { key: 'upland_rice', name: '旱稻', row: 7, iconSeed: 'upland_rice_01_seed.png', iconFruit: 'upland_rice_harvest.png', fruitEmojiName: '', fruitEmojiId: '', aliases: ['水稻'], gmaxStatueDirect: true, goldenExhibitDirect: true },
 ];
 
 export const FARM_CROP_NAMES: readonly string[] = FARM_CROP_REGISTRY.map((c) => c.name);

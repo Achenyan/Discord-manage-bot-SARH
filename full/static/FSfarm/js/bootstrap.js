@@ -32,6 +32,16 @@ export function showLoginGate() {
   state.workshopLoading = false;
   state.workshopError = '';
   state.workshopInputs = {};
+  state.inventoryModalOpen = false;
+  state.inventorySelectedKey = '';
+  state.market = null;
+  state.marketLoading = false;
+  state.marketSubmitting = false;
+  state.marketSloganOpen = false;
+  state.marketSloganDraft = '';
+  state.marketSloganSaving = false;
+  const inventoryModal = $('#inventoryModal');
+  if (inventoryModal) inventoryModal.hidden = true;
   state.preferences = normalizePreferences(null);
   applyLandTheme('');
   applyCurrentBackground();
@@ -39,7 +49,7 @@ export function showLoginGate() {
   if (gate) gate.hidden = false;
   const tabs = $('#mainTabs');
   if (tabs) tabs.hidden = true;
-  for (const name of ['farm', 'shop', 'visit', 'techtree', 'workshop', 'reland', 'settings']) {
+  for (const name of ['farm', 'shop', 'visit', 'techtree', 'workshop', 'market', 'reland', 'settings']) {
     const section = $(`#view-${name}`);
     if (section) section.hidden = true;
   }
@@ -48,11 +58,13 @@ export function showLoginGate() {
   const nameEl = $('#accountName');
   if (nameEl) nameEl.textContent = '';
   const login = $('#discordLoginBtn');
-  if (login) login.hidden = !!state.testMode;
+  if (login) login.hidden = !!state.testMode || !!state.bootstrap;
+  const gateLogin = $('#gateDiscordLoginBtn');
+  if (gateLogin) gateLogin.hidden = !!state.testMode && !state.uiFailed;
   const testForm = $('#testLoginForm');
-  if (testForm) testForm.hidden = !state.testMode;
+  if (testForm) testForm.hidden = !(state.testMode || state.uiFailed);
   const testInput = $('#testUsernameInput');
-  if (testInput && state.testMode) testInput.focus();
+  if (testInput && (state.testMode || state.uiFailed)) testInput.focus();
   const logout = $('#logoutLink');
   if (logout) logout.hidden = true;
   const offlineBtn = $('#offlineToggleBtn');
@@ -64,10 +76,22 @@ export async function init() {
     const ui = await api('/FSfarm/api/ui');
     state.display = ui.display || null;
     state.testMode = !!ui.testMode;
+    state.uiFailed = false;
     applyStaticDisplay();
     applyLandTheme('');
   } catch (e) {
     console.error(e);
+    state.uiFailed = true;
+    // /ui 加载失败时按域名做最小安全降级：acy 域名仍显示测试玩家入口，并同时保留正式登录按钮。
+    if (location.hostname === 'acy.achenyan.xyz' && !state.testMode) {
+      state.testMode = true;
+      document.title = 'FS农场';
+      const setText = (sel, text) => { const el = document.querySelector(sel); if (el && !el.textContent.trim()) el.textContent = text; };
+      setText('#loginGate h2', '创建或进入测试农场');
+      setText('#loginGate .section-sub', '输入用户名即可开始测试；首次创建赠送 100000 资历。');
+      setText('#loginGate .detail-line', '账号身份保存在此浏览器的签名 Cookie 中，不使用 Discord 登录。');
+      const testBtn = $('#testLoginBtn'); if (testBtn) testBtn.textContent = '进入测试农场';
+    }
   }
   bindUI();
   try {

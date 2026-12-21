@@ -16,6 +16,8 @@ import { listFarmPlotBuffs, listFarmPlots } from './plot-repository';
 import { FarmActionResult } from './plots';
 import { hasFarmToolKind } from './tool-ownership';
 import { type FarmBatchContext, getBatchOwner, batchOwnerOffline, getBatchWeather, settleBatchGiants, normalizeSelectedSlots } from './batch-context';
+import { buildFarmSeedRetentionInsert, rollFarmLandChance } from './land-tech';
+import { buildFarmOrnamentalRottenGrantStatement, buildFarmOrnamentalSeedGrantStatement, getFarmCropFruitName, getFarmOrnamentalHarvestKind, getFarmRottenFlowerItemId, isFarmOrnamentalCrop, type FarmOrnamentalHarvestKind } from './ornamental';
 
 /**
  * 小推车：一键采收所有已到结果期的自有作物（含可采收的巨大化/极巨化）。
@@ -50,8 +52,8 @@ export async function harvestAllFruitingFarmPlots(env: Env, guildId: string, use
   const giantMap = new Map<number, FarmGiant>();
   for (const g of giants) giantMap.set(Number(g.id), g);
 
-  const normalPlans: Array<{ plot: FarmPlot; slot: number; cropId: number; cropName: string; amount: number; consumeBuff: boolean; propId: number; propQuantity: number; longTermEligible: boolean; longTermReset: boolean; longTermCount: number }> = [];
-  const giantPlans: Array<{ giantId: number; plots: FarmPlot[]; cropId: number; cropName: string; amount: number; goldKey: string; goldName: string; gmaxKey: string; gmaxName: string; propId: number; propQuantity: number }> = [];
+  const normalPlans: Array<{ plot: FarmPlot; slot: number; cropId: number; cropName: string; amount: number; consumeBuff: boolean; propId: number; propQuantity: number; longTermEligible: boolean; longTermReset: boolean; longTermCount: number; seedRetained: boolean; ornamentalKind?: FarmOrnamentalHarvestKind; ornamentalName?: string }> = [];
+  const giantPlans: Array<{ giantId: number; plots: FarmPlot[]; cropId: number; cropName: string; amount: number; goldKey: string; goldName: string; gmaxKey: string; gmaxName: string; propId: number; propQuantity: number; seedRetained: boolean }> = [];
   const seenGiants = new Set<number>();
   const reasons = new Map<string, number>();
   const skip = (reason: string) => reasons.set(reason, (reasons.get(reason) || 0) + 1);
@@ -92,10 +94,36 @@ export async function harvestAllFruitingFarmPlots(env: Env, guildId: string, use
         gmaxName: gmaxDef?.statueName || '',
         propId: giantPropId > 0 && giantPropQuantity > 0 ? giantPropId : 0,
         propQuantity: giantPropId > 0 && giantPropQuantity > 0 ? giantPropQuantity : 0,
+        seedRetained: !(giantPropId > 0 && giantPropQuantity > 0) && rollFarmLandChance(Number(p.tech_land_seed_retention_pct) || 0),
       });
       continue;
     }
-    if (getFarmGrowthForPlot(crop, p, now, land).stageIndex < 3) continue;
+    const growth = getFarmGrowthForPlot(crop, p, now, land);
+    if (isFarmOrnamentalCrop(crop)) {
+      const kind = getFarmOrnamentalHarvestKind(crop, growth.stageIndex);
+      if (!kind) continue;
+      const bouquetPreview = plotHarvest(crop, land, p, buffMap.get(Number(p.slot)));
+      const amount = kind === 'bouquet' ? bouquetPreview : kind === 'seeds' ? bouquetPreview * 2 : 1;
+      const ornamentalName = kind === 'bouquet' ? getFarmCropFruitName(crop) : kind === 'seeds' ? `${crop.name}种子` : '腐烂花朵';
+      normalPlans.push({
+        plot: p,
+        slot: Number(p.slot),
+        cropId: Number(crop.id),
+        cropName: crop.name,
+        amount,
+        consumeBuff: hasFarmCompostBuff(buffMap.get(Number(p.slot))),
+        propId: 0,
+        propQuantity: 0,
+        longTermEligible: false,
+        longTermReset: false,
+        longTermCount: 0,
+        seedRetained: rollFarmLandChance(Number(p.tech_land_seed_retention_pct) || 0),
+        ornamentalKind: kind,
+        ornamentalName,
+      });
+      continue;
+    }
+    if (growth.stageIndex < 3) continue;
     const plotPropId = Number(p.mutation_prop_id) || 0;
     const plotPropQuantity = Math.max(0, Math.trunc(Number(p.mutation_quantity) || 0));
     const mutated = plotPropId > 0 && plotPropQuantity > 0;
@@ -115,6 +143,7 @@ export async function harvestAllFruitingFarmPlots(env: Env, guildId: string, use
       longTermEligible,
       longTermReset: longTermEligible && !longTermEnds,
       longTermCount,
+      seedRetained: !mutated && !(longTermEligible && !longTermEnds) && rollFarmLandChance(Number(p.tech_land_seed_retention_pct) || 0),
     });
   }
   if (!normalPlans.length && !giantPlans.length && reasons.size === 0) {
@@ -126,6 +155,11 @@ export async function harvestAllFruitingFarmPlots(env: Env, guildId: string, use
   const stmts: D1PreparedStatement[] = [];
   type DeleteTrack = { kind: 'normal' | 'giant'; index: number; expected: number; plan: typeof normalPlans[number] | typeof giantPlans[number] };
   const tracks: DeleteTrack[] = [];
+  let rottenItemId = 0;
+  if (normalPlans.some((plan) => plan.ornamentalKind === 'rotten')) {
+    rottenItemId = await getFarmRottenFlowerItemId(env.DB, guildId);
+    if (!rottenItemId) return { ok: false, message: '腐烂花朵商品配置缺失，请稍后重试', harvested: 0 };
+  }
   for (const plan of normalPlans) {
     const index = stmts.length;
     const occupyStatement = plan.longTermReset
@@ -134,8 +168,15 @@ export async function harvestAllFruitingFarmPlots(env: Env, guildId: string, use
         .prepare("DELETE FROM farm_plots WHERE id = ? AND guild_id = ? AND user_id = ? AND slot = ? AND crop_id = ? AND COALESCE(giant_id, 0) = 0 AND weather_destroyed = 0 AND dry_withered = 0 AND TRIM(COALESCE(stolen_by, '')) = '' AND COALESCE(state_version, 0) = ? RETURNING id")
         .bind(plan.plot.id, guildId, userId, plan.slot, plan.cropId, Math.max(0, Math.trunc(Number(plan.plot.state_version) || 0)));
     stmts.push(occupyStatement);
+    if (plan.seedRetained) stmts.push(buildFarmSeedRetentionInsert(env.DB, guildId, userId, plan.cropId));
     stmts.push(buildFarmStealTicketGrantStatement(env.DB, guildId, userId, plan.longTermEligible ? 0.5 : 1));
-    stmts.push(harvestCredit(env.DB, guildId, userId, plan));
+    if (!plan.ornamentalKind || plan.ornamentalKind === 'bouquet') {
+      stmts.push(harvestCredit(env.DB, guildId, userId, plan));
+    } else if (plan.ornamentalKind === 'seeds') {
+      stmts.push(buildFarmOrnamentalSeedGrantStatement(env.DB, guildId, userId, plan.cropId, plan.amount));
+    } else if (plan.ornamentalKind === 'rotten') {
+      stmts.push(buildFarmOrnamentalRottenGrantStatement(env.DB, guildId, userId, rottenItemId, plan.amount));
+    }
     if (plan.consumeBuff && !plan.longTermReset) {
       stmts.push(env.DB
         .prepare('DELETE FROM farm_plot_buffs WHERE guild_id = ? AND user_id = ? AND slot = ? AND changes() = 1')
@@ -155,6 +196,7 @@ export async function harvestAllFruitingFarmPlots(env: Env, guildId: string, use
         AND (SELECT COUNT(*) FROM farm_plots q WHERE q.guild_id = ? AND q.user_id = ? AND q.giant_id = ? AND (${matchClause})) = ?
       RETURNING id`;
     stmts.push(env.DB.prepare(delSql).bind(guildId, userId, plan.giantId, ...ids, plan.giantId, guildId, userId, plan.propId, plan.propQuantity, guildId, userId, plan.giantId, ...matchBinds, plan.plots.length));
+    if (plan.seedRetained) stmts.push(buildFarmSeedRetentionInsert(env.DB, guildId, userId, plan.cropId));
     stmts.push(harvestCredit(env.DB, guildId, userId, plan, plan.plots.length));
     if (plan.goldKey) {
       stmts.push(env.DB
@@ -186,6 +228,8 @@ export async function harvestAllFruitingFarmPlots(env: Env, guildId: string, use
   }
   const rewardByCrop = new Map<number, { cropId: number; cropName: string; amount: number }>();
   const propRewardById = new Map<number, number>();
+  const ornSeedRewardByCrop = new Map<number, { cropName: string; amount: number }>();
+  let ornRottenReward = 0;
   const addReward = (cropId: number, cropName: string, amount: number) => {
     const cur = rewardByCrop.get(cropId) || { cropId, cropName, amount: 0 };
     cur.amount += Math.max(0, Math.trunc(Number(amount) || 0));
@@ -197,6 +241,7 @@ export async function harvestAllFruitingFarmPlots(env: Env, guildId: string, use
   let harvested = 0;
   let longTermHarvested = 0;
   let ticketUnits = 0;
+  let seedRetainedCount = 0;
   for (const track of tracks) {
     const deleted = farmD1Changes(batchResults[track.index]) >= track.expected;
     if (!deleted) {
@@ -205,10 +250,19 @@ export async function harvestAllFruitingFarmPlots(env: Env, guildId: string, use
     }
     const plan = track.plan;
     harvested++;
+    if (plan.seedRetained) seedRetainedCount++;
     if (track.kind === 'normal' && (plan as typeof normalPlans[number]).longTermEligible) longTermHarvested++;
     if (track.kind === 'giant') ticketUnits += (plan as typeof giantPlans[number]).plots.length;
     else ticketUnits += 1;
-    if (plan.propId > 0 && plan.propQuantity > 0) {
+    if (track.kind === 'normal' && (plan as typeof normalPlans[number]).ornamentalKind) {
+      const op = plan as typeof normalPlans[number];
+      if (op.ornamentalKind === 'bouquet') addReward(op.cropId, op.ornamentalName || op.cropName, op.amount);
+      else if (op.ornamentalKind === 'seeds') {
+        const cur = ornSeedRewardByCrop.get(op.cropId) || { cropName: op.ornamentalName || op.cropName, amount: 0 };
+        cur.amount += op.amount;
+        ornSeedRewardByCrop.set(op.cropId, cur);
+      } else if (op.ornamentalKind === 'rotten') ornRottenReward += op.amount;
+    } else if (plan.propId > 0 && plan.propQuantity > 0) {
       propRewardById.set(plan.propId, (propRewardById.get(plan.propId) || 0) + plan.propQuantity);
     } else {
       addReward(plan.cropId, plan.cropName, plan.amount);
@@ -243,8 +297,11 @@ export async function harvestAllFruitingFarmPlots(env: Env, guildId: string, use
     return { name: meta?.name || '变异道具', quantity };
   }));
   const propText = propRewards.map((p) => `道具「${p.name}」×${p.quantity}`).join('、');
+  const ornSeedText = Array.from(ornSeedRewardByCrop.values()).map((x) => `${x.cropName} ×${x.amount}`).join('、');
   const rewardParts: string[] = [];
   if (fruitText) rewardParts.push(`${fruitText}（已放入农场仓库）`);
+  if (ornSeedText) rewardParts.push(`${ornSeedText}（已放入种子背包）`);
+  if (ornRottenReward > 0) rewardParts.push(`农具「腐烂花朵」×${ornRottenReward}（已放入农具背包）`);
   if (propText) rewardParts.push(`${propText}（已放入道具背包，可用 /我的道具 查看）`);
   const rewardText = rewardParts.join('、') || '作物';
   const statueText = statueNames.length ? `；额外获得 ${statueNames.map((name) => `「${name}」×1`).join('、')}（已进入雕像仓库）` : '';
@@ -253,10 +310,11 @@ export async function harvestAllFruitingFarmPlots(env: Env, guildId: string, use
   const stealTicket = ticketUnits > 0 ? await getFarmStealTicketState(env.DB, guildId, userId) : undefined;
   const ticketNote = stealTicket ? `；偷菜券 ${stealTicket.tickets}/10（进度 ${stealTicket.harvestProgress}/${FARM_STEAL_TICKET_UNITS_PER_TICKET}）` : '';
   const longTermNote = longTermHarvested > 0 ? `；其中长期作物 ${longTermHarvested} 株已按长期减产规则结算` : '';
+  const seedNote = seedRetainedCount > 0 ? `；土地改造留存种子 ${seedRetainedCount} 颗（已进入种子背包）` : '';
   return {
     ok: true,
     harvested,
     ...(stealTicket ? { stealTicket } : {}),
-    message: `一键收割完成：已采收 ${harvested} 株结果期作物，共获得 ${rewardText}${statueText}${longTermNote}${skipped ? `；另有 ${skipped} 株未采收（${reasonText}）` : ''}${ticketNote}。`,
+    message: `一键收割完成：已采收 ${harvested} 株结果期作物，共获得 ${rewardText}${statueText}${longTermNote}${seedNote}${skipped ? `；另有 ${skipped} 株未采收（${reasonText}）` : ''}${ticketNote}。`,
   };
 }

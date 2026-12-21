@@ -479,7 +479,7 @@ async function testGrantToUser() {
   const targetUserId = (($('#sen-test-target') && $('#sen-test-target').value) || '').trim();
   const name = (($('#sen-test-target-name') && $('#sen-test-target-name').value) || '').trim();
   const amount = parseInt($('#sen-test-amount').value, 10);
-  if (!/^\d{17,20}$/.test(targetUserId)) { toast('请填写有效的目标用户 ID（Discord 纯数字 ID）', 'err'); return; }
+  if (!/^(?:\d{17,20}|acy-owner|acy_[0-9a-f]{24})$/i.test(targetUserId)) { toast('请填写有效的目标用户 ID（Discord 纯数字 ID 或 acy 测试账号 ID）', 'err'); return; }
   if (!Number.isInteger(amount) || amount <= 0) { toast('请输入大于 0 的整数', 'err'); return; }
   if (amount > 100000) { toast('单次发放数量不能超过 100000', 'err'); return; }
   const currency = ($('#sen-test-currency') && $('#sen-test-currency').value) === 'JISHI' ? 'JISHI' : 'ZILI';

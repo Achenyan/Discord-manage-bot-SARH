@@ -46,7 +46,12 @@ export function renderShop() {
       if (item.price > 0) seedPrices.push(t('shop.priceSeniority', { price: item.price }));
       if (item.jishiPrice > 0) seedPrices.push(t('shop.priceJishi', { price: item.jishiPrice }));
       meta = `<span class="shop-price">${item.techFree ? '免费' : seedPrices.length ? seedPrices.join(t('shop.priceJoin')) : t('shop.priceNone')}</span>${discountNote(item)}<span>${stockLimitText(item)}</span>`;
-      action = `<button class="btn btn-primary" type="button" data-shop-action="buy" data-item="${esc(item.id)}">${esc(t('shop.buy'))}</button>`;
+      if (item.techLocked === true) {
+        desc = `${desc} <span class="shop-locked-note">${esc(item.techLockMessage || '需解锁「土地改造 · 园艺爱好者 Ⅰ」')}</span>`;
+        action = `<button class="btn btn-primary" type="button" disabled data-tech-locked="true">${esc(item.techLockMessage || '需解锁「土地改造 · 园艺爱好者 Ⅰ」')}</button>`;
+      } else {
+        action = `<button class="btn btn-primary" type="button" data-shop-action="buy" data-item="${esc(item.id)}">${esc(t('shop.buy'))}</button>`;
+      }
     } else if (item.category === 'FARM_TOOL') {
       const kindLabel = item.toolKindLabel || t('shop.kindFallback');
       thumb = `<span class="tool-thumb"><img src="${shopItemIcon(item)}" alt="" /></span>`;
@@ -60,6 +65,15 @@ export function renderShop() {
       action = landLocked
         ? `<button class="btn btn-primary" type="button" disabled data-land-locked="true">${esc(t('shop.redLandExclusive'))}</button>`
         : `<button class="btn btn-primary" type="button" data-shop-action="buy" data-item="${esc(item.id)}">${esc(t('shop.buy'))}</button>`;
+    } else if (item.category === 'FARM_FOOD') {
+      thumb = `<span class="tool-thumb"><img src="${shopItemIcon(item)}" alt="" /></span>`;
+      sub = '食材采购';
+      desc = esc(item.description || '可放入农场作坊工作站，效果等同于作物果实');
+      const foodPrices = [];
+      if (item.price > 0) foodPrices.push(t('shop.priceSeniority', { price: item.price }));
+      if (item.jishiPrice > 0) foodPrices.push(t('shop.priceJishi', { price: item.jishiPrice }));
+      meta = `<span class="shop-price">${item.techFree ? '免费' : foodPrices.length ? foodPrices.join(t('shop.priceJoin')) : t('shop.priceNone')}</span>${discountNote(item)}<span>${stockLimitText(item)}</span>`;
+      action = `<button class="btn btn-primary" type="button" data-shop-action="buy" data-item="${esc(item.id)}">${esc(t('shop.buy'))}</button>`;
     } else if (item.category === 'FARM_RECYCLE') {
       thumb = `<span class="tool-thumb"><img src="${shopItemIcon(item)}" alt="" /></span>`;
       sub = t('shop.recycleSub');

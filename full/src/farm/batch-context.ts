@@ -5,6 +5,7 @@ import { type FarmLandDef, type FarmPlayer, getFarmPlayer } from './foundation';
 import { processFarmGiantCandidates } from './giants';
 import { FARM_SLOT_COUNT, FarmPlot, FarmPlotBuff } from './growth';
 import { ensureFarmWeather, type FarmWeatherInfo } from './weather';
+import { FARM_MAIN_SLOT_COUNT_EXPANDED, isFlowerbedSlot } from './land-tech';
 
 /** 由同一次批量请求的入口与结果视图共用。提交后的库存和地块仍从数据库读取。 */
 export interface FarmBatchContext {
@@ -47,7 +48,7 @@ export function normalizeSelectedSlots(selectedSlots?: number[]): Set<number> | 
   const set = new Set<number>();
   for (const raw of Array.isArray(selectedSlots) ? selectedSlots : []) {
     const n = Math.trunc(Number(raw));
-    if (Number.isInteger(n) && n >= 0 && n < FARM_SLOT_COUNT) set.add(n);
+    if (Number.isInteger(n) && ((n >= 0 && n < FARM_MAIN_SLOT_COUNT_EXPANDED) || isFlowerbedSlot(n))) set.add(n);
   }
   return set;
 }

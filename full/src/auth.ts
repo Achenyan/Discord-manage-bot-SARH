@@ -10,6 +10,25 @@ const NEXT_COOKIE = 'dsm_oauth_next';
 const SESSION_TTL_SEC = 7 * 24 * 3600; // 7 天
 const TEST_OWNER_ID = 'acy-owner';
 const TEST_DEFAULT_BALANCE = 100000;
+const OWNER_LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const OWNER_LOGIN_MAX_ATTEMPTS = 10;
+const ownerLoginAttempts = new Map<string, { count: number; resetAt: number }>();
+function ownerLoginClientKey(request: Request): string {
+  return String(request.headers.get('CF-Connecting-IP') || request.headers.get('x-forwarded-for') || 'unknown').split(',')[0].trim() || 'unknown';
+}
+function ownerLoginRateLimited(key: string): boolean {
+  const now = Date.now();
+  for (const [k, v] of ownerLoginAttempts) if (v.resetAt <= now) ownerLoginAttempts.delete(k);
+  const row = ownerLoginAttempts.get(key);
+  return !!row && row.count >= OWNER_LOGIN_MAX_ATTEMPTS && row.resetAt > now;
+}
+function recordOwnerLoginFailure(key: string): void {
+  const now = Date.now();
+  const row = ownerLoginAttempts.get(key);
+  if (!row || row.resetAt <= now) ownerLoginAttempts.set(key, { count: 1, resetAt: now + OWNER_LOGIN_WINDOW_MS });
+  else row.count += 1;
+}
+function clearOwnerLoginFailures(key: string): void { ownerLoginAttempts.delete(key); }
 
 /** 仅独立测试 Worker 设置 TEST_MODE=acy；普通站点与线上 Worker 保持原 OAuth 流程。 */
 export function isTestMode(env: Env): boolean {
@@ -137,6 +156,8 @@ function testOwnerLoginPage(error = '', username = ''): Response {
 async function handleTestOwnerLogin(request: Request, env: Env): Promise<Response> {
   if (request.method === 'GET') return testOwnerLoginPage();
   if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
+  const loginRateKey = `owner-login:${ownerLoginClientKey(request)}`;
+  if (ownerLoginRateLimited(loginRateKey)) return testOwnerLoginPage('登录尝试过于频繁，请 15 分钟后再试');
   let form: FormData;
   try { form = await request.formData(); } catch { return testOwnerLoginPage('请求格式错误'); }
   const next = safeNext(new URL(request.url).searchParams.get('next'));
@@ -148,7 +169,11 @@ async function handleTestOwnerLogin(request: Request, env: Env): Promise<Respons
   }
   const usernameOk = timingSafeEqual(username, configuredName);
   const passwordOk = await verifyOwnerPassword(env, password);
-  if (!usernameOk || !passwordOk) return testOwnerLoginPage('账号或密码错误', username);
+  if (!usernameOk || !passwordOk) {
+    recordOwnerLoginFailure(loginRateKey);
+    return testOwnerLoginPage('账号或密码错误', username);
+  }
+  clearOwnerLoginFailures(loginRateKey);
   try {
     await env.DB.prepare("INSERT OR IGNORE INTO moderators (discord_id, username, role) VALUES (?, ?, 'owner')")
       .bind(TEST_OWNER_ID, configuredName)

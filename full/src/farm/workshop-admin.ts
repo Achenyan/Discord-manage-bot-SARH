@@ -1,12 +1,15 @@
 import { commitRequired } from '../settlement';
 import { FARM_CROP_REGISTRY } from './crop-registry';
-import { FARM_WORKSHOP_PRODUCT_DEFS, FARM_WORKSHOP_UNKNOWN_FOOD_KEY, getFarmWorkshopProductDef, recipeProbabilityRows, normalizeFarmWorkshopInputs } from './workshop-recipes';
+import { FARM_CROP_ATTRIBUTES } from './crops';
+import { FARM_WORKSHOP_PRODUCT_DEFS, FARM_WORKSHOP_MATERIAL_PRODUCT_KEYS, FARM_WORKSHOP_UNKNOWN_FOOD_KEY, getFarmWorkshopProductDef, recipeProbabilityRows, normalizeFarmWorkshopInputs, makeFarmWorkshopAttributeSlotKey } from './workshop-recipes';
 import { ensureFarmWorkshopDefaults, getFarmWorkshopSettings, listFarmWorkshopStations, listFarmWorkshopRecipes } from './workshop-repository';
+import { FARM_ORNAMENTAL_COST_KEYS, getFarmOrnamentalCropNameByStem } from './ornamental';
 
 export async function getFarmWorkshopAdminState(db: D1Database, guildId: string): Promise<any> {
   await ensureFarmWorkshopDefaults(db, guildId);
-  const [settings, stations, recipes] = await Promise.all([
+  const [settings, stations, recipes, foodRows] = await Promise.all([
     getFarmWorkshopSettings(db, guildId), listFarmWorkshopStations(db, guildId), listFarmWorkshopRecipes(db, guildId),
+    db.prepare("SELECT id, name FROM seniority_shop_items WHERE guild_id = ? AND shop_key = 'farm' AND item_type = 'FARM_FOOD' ORDER BY id ASC").bind(guildId).all<{ id?: number; name?: string }>().catch(() => ({ results: [] as Array<{ id?: number; name?: string }> })),
   ]);
   const playerRows = await db.prepare(`SELECT p.user_id AS user_id, COALESCE(w.worker_count, ?) AS worker_count
     FROM farm_players p LEFT JOIN farm_workshop_players w ON w.guild_id = p.guild_id AND w.user_id = p.user_id
@@ -16,7 +19,19 @@ export async function getFarmWorkshopAdminState(db: D1Database, guildId: string)
     workstations: stations,
     recipes: recipes.map((r) => ({ ...r, outputs: recipeProbabilityRows(r).map((o) => { const pd = getFarmWorkshopProductDef(o.productKey); return { ...o, productName: pd?.name || o.productKey, icon: pd?.icon || '' }; }) })),
     products: FARM_WORKSHOP_PRODUCT_DEFS,
-    cropKeys: FARM_CROP_REGISTRY.map((c) => ({ key: c.key, name: c.name })),
+    cropKeys: (() => {
+      const map = new Map<string, { key: string; name: string }>();
+      for (const c of FARM_CROP_REGISTRY) map.set(c.key, { key: c.key, name: c.name });
+      for (const a of FARM_CROP_ATTRIBUTES) map.set(makeFarmWorkshopAttributeSlotKey(a.key), { key: makeFarmWorkshopAttributeSlotKey(a.key), name: `属性槽：${a.name}` });
+      for (const key of FARM_ORNAMENTAL_COST_KEYS) map.set(key, { key, name: getFarmOrnamentalCropNameByStem(key) || key });
+      for (const key of FARM_WORKSHOP_MATERIAL_PRODUCT_KEYS) map.set(key, { key, name: getFarmWorkshopProductDef(key)?.name || key });
+      for (const row of foodRows.results ?? []) {
+        const id = Number(row.id); if (!(id > 0)) continue;
+        const key = `food:${id}`;
+        map.set(key, { key, name: `${String(row.name || '食材')}（食材背包）` });
+      }
+      return Array.from(map.values());
+    })(),
     players: (playerRows.results ?? []).map((p: any) => ({ userId: String(p.user_id || ''), workerCount: Number(p.worker_count) || 0 })),
   };
 }
@@ -53,7 +68,7 @@ export async function saveFarmWorkshopAdminConfig(db: D1Database, guildId: strin
       const durationMinutes = Number(rec.durationMinutes);
       if (!Number.isFinite(durationMinutes) || durationMinutes <= 0) return { ok: false, error: '加工耗时必须是正数（分钟，可用小数）' };
       const ingredients = Array.isArray(rec.ingredients) ? rec.ingredients : [];
-      const normalized = normalizeFarmWorkshopInputs(ingredients);
+      const normalized = normalizeFarmWorkshopInputs(ingredients, { allowAttributeSlots: true });
       if (!normalized.ok) return normalized;
       const outputs = Array.isArray(rec.outputs) ? rec.outputs : [];
       if (!outputs.length) return { ok: false, error: '配方至少需要一个产物' };

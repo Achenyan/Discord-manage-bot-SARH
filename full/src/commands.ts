@@ -344,10 +344,10 @@ export const FARMER_FRIEND_COMMAND = {
   options: [],
 };
 
-/** /科技树 指令定义（查看8棵树/节点与进度，按钮二次确认解锁） */
+/** /科技树 指令定义（查看11棵树/节点与进度，按钮二次确认解锁） */
 export const FARM_TECH_TREE_COMMAND = {
   name: '科技树',
-  description: '查看八棵科技树、节点效果与解锁进度，支持二次确认解锁',
+  description: '查看十一棵科技树、节点效果与解锁进度，支持二次确认解锁',
   options: [
     {
       type: 3,
@@ -355,12 +355,15 @@ export const FARM_TECH_TREE_COMMAND = {
       description: '可选：直接打开指定科技树，不选显示全部概览',
       required: false,
       choices: [
+        { name: '土地改造', value: 'land_transform' },
         { name: '小麦', value: 'wheat' },
         { name: '西瓜', value: 'watermelon' },
         { name: '番茄', value: 'tomato' },
         { name: '大白菜', value: 'cabbage' },
         { name: '葡萄', value: 'grape' },
         { name: '柠檬', value: 'lemon' },
+        { name: '南瓜', value: 'pumpkin' },
+        { name: '旱稻', value: 'upland_rice' },
         { name: '肥料', value: 'fertilizer' },
         { name: '小偷', value: 'thief' },
       ],
@@ -371,7 +374,7 @@ export const FARM_TECH_TREE_COMMAND = {
 /** /农场作坊 指令定义（全按钮面板：解锁、雇工、选原料、加工、领取、取消） */
 export const FARM_WORKSHOP_COMMAND = {
   name: '农场作坊',
-  description: '打开农场作坊：解锁工作站、雇工、选择原料并加工、领取产物、取消任务',
+  description: '打开农场作坊：解锁工作站/雇工/一键酿酒、选原料加工、领取产物、取消任务',
   options: [],
 };
 

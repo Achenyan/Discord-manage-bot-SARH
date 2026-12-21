@@ -82,6 +82,11 @@ export async function rollbackStock(db: D1Database, guildId: string, symbol = 'M
   const series = await getStockSeries(db, guildId, symbol, base);
   if (series.length <= 1) return { ok: false, error: '没有可回滚的推进记录', series };
   const last = series[series.length - 1];
+  const guard = await db.prepare('SELECT settlements, settlement_failed FROM stock_points WHERE guild_id = ? AND symbol = ? AND seq = ?')
+    .bind(guildId, symbol, last.seq).first<{ settlements?: number; settlement_failed?: number }>();
+  if (Number(guard?.settlements || 0) > 0 || Number(guard?.settlement_failed || 0) > 0) {
+    return { ok: false, error: '该次推进已触发强平/下注结算或结算异常，不能直接回滚；请使用后续推进修正价格，避免资产状态与走势不一致', series };
+  }
   await db.prepare('DELETE FROM stock_points WHERE guild_id = ? AND symbol = ? AND seq = ?').bind(guildId, symbol, last.seq).run();
   return { ok: true, series: await getStockSeries(db, guildId, symbol, base) };
 }

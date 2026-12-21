@@ -48,6 +48,17 @@ export function buildFarmStealTicketGrantStatement(db: D1Database, guildId: stri
   ).bind(guildId, userId, earned, remainder);
 }
 
+/**
+ * 腐烂花朵在拜访使用时：倒扣 1 点偷菜券进度（harvest_progress 下限 0，不扣已持有的偷菜券）。
+ * 紧跟成功修改一行后执行，沿用 changes()=1 的原子链。
+ */
+export function buildFarmStealTicketPenaltyStatement(db: D1Database, guildId: string, userId: string, units = 1): D1PreparedStatement {
+  const n = Math.max(0, Math.floor(Number(units) || 0));
+  return db.prepare(
+    'UPDATE farm_steal_ticket_state SET harvest_progress = MAX(0, harvest_progress - ?), updated_at = datetime(\'now\') WHERE guild_id = ? AND user_id = ? AND changes() = 1'
+  ).bind(n, guildId, userId);
+}
+
 /** 直接为玩家增加收获格数（成功收获后单独调用/测试用）；返回增加后的状态。 */
 export async function addFarmStealTicketUnits(db: D1Database, guildId: string, userId: string, units: number): Promise<FarmStealTicketState> {
   const n = Math.max(0, Number(units) || 0);

@@ -10,6 +10,7 @@ import { getAnyExhibitByKey } from '../../farm-exhibit';
 import { getFarmGameConfig } from '../../farm-config';
 import { getFarmCropRegistryByName } from '../crop-registry';
 import { getFarmTechTreeEffectTotals } from '../tech-effects';
+import { getFarmOrnamentalSeedLockMessage, isFarmOrnamentalSeedLocked } from '../ornamental';
 import { getFarmWorkshopProductDef } from '../workshop-recipes';
 export const FARM_SHOP_TITLE = 'FS生产大队供销社农资部';
 export const FARM_SHOP_FOOTERS = [
@@ -25,15 +26,16 @@ export function pickFarmShopFooter(): string {
   return FARM_SHOP_FOOTERS[Math.floor(Math.random() * FARM_SHOP_FOOTERS.length)];
 }
 
-export type FarmShopFilterKey = 'ALL' | 'SEED' | 'FARM_RECYCLE' | 'FARM_TOOL';
+export type FarmShopFilterKey = 'ALL' | 'SEED' | 'FARM_RECYCLE' | 'FARM_TOOL' | 'FARM_FOOD';
 export function normalizeFarmShopFilterKey(v: unknown): FarmShopFilterKey {
   const k = String(v ?? '').toUpperCase();
-  return k === 'SEED' || k === 'FARM_RECYCLE' || k === 'FARM_TOOL' ? k : 'ALL';
+  return k === 'SEED' || k === 'FARM_RECYCLE' || k === 'FARM_TOOL' || k === 'FARM_FOOD' ? k : 'ALL';
 }
-/** 农场商店筛选（固定正序）：种子 → 农具 → 粮食回收 → 全部 */
+/** 农场商店筛选（固定正序）：种子 → 农具 → 食材采购 → 粮食回收 → 全部 */
 export const FARM_SHOP_FILTER_BUTTONS: { key: FarmShopFilterKey; label: string }[] = [
   { key: 'SEED', label: '显示种子' },
   { key: 'FARM_TOOL', label: '显示农具' },
+  { key: 'FARM_FOOD', label: '显示食材采购' },
   { key: 'FARM_RECYCLE', label: '显示粮食回收' },
   { key: 'ALL', label: '全部' },
 ];
@@ -84,6 +86,7 @@ export async function buildFarmShopMessage(env: Env, guildId: string, userId: st
   for (const c of crops) cropMap.set(Number(c.id), c);
   const techTotals = await getFarmTechTreeEffectTotals(env.DB, guildId, userId);
   const fertTech = techTotals?.byCrop.fertilizer;
+  const seedUnlockNames = techTotals?.byCrop?.land_transform?.ornamentalSeedUnlockNames || [];
 
   const descLines = pageItems.map((i, idx) => {
     const n = start + idx + 1;
@@ -97,12 +100,24 @@ export async function buildFarmShopMessage(env: Env, guildId: string, userId: st
       const seedEmoji = String(i.seed_emoji || crop?.emoji || '').trim();
       const seedName = `${seedEmoji ? seedEmoji + ' ' : ''}${i.name}`;
       const grownName = crop ? `${crop.name}${getFarmFruitEmoji(crop)}` : '未配置作物';
+      const seedLocked = isFarmOrnamentalSeedLocked(crop?.name, seedUnlockNames);
       return [
         `**${i.name}**`,
         '',
         '　类型：种子',
         `　价格：${farmShopPriceText(quote)}`,
         `　种子：${seedName} → 长大后：${grownName}`,
+        ...(seedLocked ? [`　状态：${getFarmOrnamentalSeedLockMessage()}`] : []),
+        `　${stock} · ${limit}`,
+      ].join('\n');
+    }
+    if (i.item_type === 'FARM_FOOD') {
+      const em = String(i.seed_emoji || '').trim();
+      return [
+        `**${n}. ${em ? em + ' ' : ''}${i.name}**`,
+        '　类型：食材采购',
+        `　价格：${farmShopPriceText(quote)}`,
+        '　用途：可放入农场工作站，效果等同于作物果实',
         `　${stock} · ${limit}`,
       ].join('\n');
     }
@@ -138,7 +153,8 @@ export async function buildFarmShopMessage(env: Env, guildId: string, userId: st
       const baseGm = Math.max(0, Math.trunc(Number(i.tool_growth_minutes) || 0));
       const gm = baseGm + (kind === 'FERTILIZER' ? Math.max(0, Math.trunc(Number(fertTech?.fertilizerGrowthMinutes) || 0)) : 0);
       const effectiveGm = kind === 'FERTILIZER' ? getFarmFertilizerGrowthMinutes(land, gm) : gm;
-      const yp = Math.max(0, Math.trunc(Number(i.tool_yield_pct) || 0)) + (kind === 'FERTILIZER' ? Math.max(0, Math.trunc(Number(fertTech?.fertilizerYieldPct) || 0)) : 0);
+      const rawYp = Math.trunc(Number(i.tool_yield_pct) || 0);
+      const yp = rawYp < 0 ? rawYp : rawYp + (kind === 'FERTILIZER' ? Math.max(0, Math.trunc(Number(fertTech?.fertilizerYieldPct) || 0)) : 0);
       const reusable = isPermanentFarmToolKind(kind);
       const redLandOnly = isRedLandExclusiveFarmItem(i);
       return [
@@ -193,8 +209,9 @@ export async function buildFarmShopMessage(env: Env, guildId: string, userId: st
       const nm = splitNameEmoji(i.name);
       const verb = i.item_type === 'FARM_RECYCLE' ? '兑换' : '购买';
       const redLandLocked = isRedLandExclusiveFarmItem(i) && String(land?.key || '') !== 'red_land';
-      const label = redLandLocked ? FARM_RED_LAND_EXCLUSIVE_BUTTON : truncateComponentLabel(`${verb} ${n}：${nm.text}`, 80);
-      const disabled = redLandLocked || (i.stock != null && i.stock <= 0);
+      const seedLocked = i.item_type === 'SEED' && isFarmOrnamentalSeedLocked(cropMap.get(Number(i.seed_crop_id))?.name, seedUnlockNames);
+      const label = redLandLocked ? FARM_RED_LAND_EXCLUSIVE_BUTTON : seedLocked ? truncateComponentLabel(`未解锁：${nm.text}`, 80) : truncateComponentLabel(`${verb} ${n}：${nm.text}`, 80);
+      const disabled = redLandLocked || seedLocked || (i.stock != null && i.stock <= 0);
       const buyBtn: any = { type: 2, style: 3, label, custom_id: `farmshop_buy:${i.id}:${p}:${filter}`, disabled };
       const toolEmoji = i.item_type === 'FARM_TOOL' ? splitNameEmoji(String(i.tool_emoji || '')).emoji : null;
       if (toolEmoji) buyBtn.emoji = toolEmoji;
@@ -211,7 +228,7 @@ export async function buildFarmShopMessage(env: Env, guildId: string, userId: st
 }
 
 export async function handleFarmShopPage(env: Env, interaction: any, ctx: ExecutionContext): Promise<Response> {
-  const m = /^farmshop_page:(ALL|SEED|FARM_RECYCLE|FARM_TOOL):(-?\d+)$/.exec(interaction.data?.custom_id || '');
+  const m = /^farmshop_page:(ALL|SEED|FARM_TOOL|FARM_FOOD|FARM_RECYCLE):(-?\d+)$/.exec(interaction.data?.custom_id || '');
   if (!m) return jsonResp(ephemeral('未知操作'));
   const guildId = interaction.guild_id || env.GUILD_ID || '';
   const userId = interaction.member?.user?.id || interaction.user?.id;
@@ -225,7 +242,7 @@ export async function handleFarmShopPage(env: Env, interaction: any, ctx: Execut
 }
 
 export async function handleFarmShopFilter(env: Env, interaction: any, ctx: ExecutionContext): Promise<Response> {
-  const m = /^farmshop_filter:(ALL|SEED|FARM_RECYCLE|FARM_TOOL)$/.exec(interaction.data?.custom_id || '');
+  const m = /^farmshop_filter:(ALL|SEED|FARM_TOOL|FARM_FOOD|FARM_RECYCLE)$/.exec(interaction.data?.custom_id || '');
   if (!m) return jsonResp(ephemeral('未知操作'));
   const guildId = interaction.guild_id || env.GUILD_ID || '';
   const userId = interaction.member?.user?.id || interaction.user?.id;
@@ -238,7 +255,7 @@ export async function handleFarmShopFilter(env: Env, interaction: any, ctx: Exec
 }
 
 export async function handleFarmShopBuy(env: Env, interaction: any, ctx: ExecutionContext): Promise<Response> {
-  const m = /^farmshop_buy:(\d+):(-?\d+)(?::(ALL|SEED|FARM_RECYCLE|FARM_TOOL))?$/.exec(interaction.data?.custom_id || '');
+  const m = /^farmshop_buy:(\d+):(-?\d+)(?::(ALL|SEED|FARM_TOOL|FARM_FOOD|FARM_RECYCLE))?$/.exec(interaction.data?.custom_id || '');
   if (!m) return jsonResp(ephemeral('未知操作'));
   const itemId = parseInt(m[1], 10);
   const page = parseInt(m[2], 10);

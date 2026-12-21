@@ -5,10 +5,13 @@ import { addMemberRole, getMemberRoles } from './discord';
 import { getBotConfig } from './db';
 import { BADTITLE_MINUTES, addForcedTitle } from './seniority';
 import { DUPLICATE_MSG, claimInteraction } from './idempotency';
-import { CATGIRL_USES_PER_USE, CLAUDE_USES_PER_USE, DEEPSEEK_USES_PER_USE, DOUBAO_USES_PER_USE, GPTIFY_USES_PER_USE, KOUQIU_USES_PER_USE, WINE_TRUNCATE_USES_PER_USE, HUOXINGWEN_USES_PER_USE, PHANTOM_USES_PER_USE, addUserProp, clearRottenTomatoEffect, grantExclusiveCountEffect, getPropById, grantRandomCountPropEffect, listUserProps } from './props';
+import { CATGIRL_USES_PER_USE, CLAUDE_USES_PER_USE, DEEPSEEK_USES_PER_USE, DOUBAO_USES_PER_USE, GPTIFY_USES_PER_USE, KOUQIU_USES_PER_USE, WINE_TRUNCATE_USES_PER_USE, TEXT_REVERSE_USES_PER_USE, HUOXINGWEN_USES_PER_USE, WUSU_STUTTER_USES_PER_USE, TAISA_TRANSLATOR_USES_PER_USE, PHANTOM_USES_PER_USE, addUserProp, clearRottenTomatoEffect, grantExclusiveCountEffect, getPropById, grantRandomCountPropEffect, listUserProps } from './props';
 import { applyIceWatermelonTimeout } from './prop-effects-runtime';
-import { isUsablePropEffectType, LAFITE_TITLE_ROLE_ID } from './prop-effect-types';
+import { getPropEffectMeta, isUsablePropEffectType, LAFITE_TITLE_ROLE_ID } from './prop-effect-types';
 import { FARM_WORKSHOP_PRODUCTION_TAG_NAME, isFarmWorkshopPropEffectType } from './farm/workshop-recipes';
+import { applyPumpkinShellShield, consumePumpkinShellShieldForExternal, consumePumpkinShellShieldWithProp, hasPumpkinShellShield } from './props-shield';
+import { applyQingniaoBeer, consumeQingniaoForPropUse, grantQingniaoRandomEffect, hasQingniaoNextProp, qingniaoRandomUses, rollQingniaoRandomEffectType } from './props-qingniao';
+import { buildObituaryContent, obituaryDate, rollObituary, sendObituaryWebhook } from './props-obituary';
 /** /我的道具：分页查看自己持有的道具（每页 10 个，主题色） */
 const MY_PROPS_PAGE_SIZE = 10;
 const MY_PROPS_THEME_COLOR = 0xd0c782;
@@ -177,6 +180,11 @@ export async function executeMyProp(
   if (!prop || prop.enabled !== 1) return { content: '道具不存在或已停用' };
   const propEffect = String(prop.effect_type || '');
   if (!isUsablePropEffectType(propEffect)) return { content: '这个道具目前没有可用的效果' };
+  const isObituaryProp = propEffect === 'YONGCHUANG_BEER' || propEffect === 'ASCENDED_SAKE';
+  if (propEffect === 'PUMPKIN_SHELL' || propEffect === 'QINGNIAO_BEER' || isObituaryProp) {
+    const shellTargetIds = parsePropTargetIds(targetRaw);
+    if (shellTargetIds.length !== 1) return { content: `「${prop.name}」一次只能对指定的一名群友使用，请只填写一个对象。` };
+  }
   if (options.forbidPhantom && propEffect === 'PHANTOM') {
     return { content: '幻影坦克不支持右键快捷使用，请使用 /我的道具 并选择伪装对象' };
   }
@@ -210,6 +218,10 @@ export async function executeMyProp(
     if (!env.BOT_TOKEN) return { content: 'Bot 未配置，无法发放头衔' };
   }
   if (propEffect === 'ICE_WATERMELON' && !env.BOT_TOKEN) return { content: 'Bot 未配置，无法禁言' };
+  if (isObituaryProp) {
+    if (!env.BOT_TOKEN) return { content: '主 Bot 未配置，暂时无法用频道Webhook发送讣告' };
+    if (!String(noticeChannelId || '').trim()) return { content: '无法确定当前频道，暂时无法发送讣告' };
+  }
 
   // 当前持有数量（道具按实际生效人数扣）
   const ownedRows = await listUserProps(env.DB, gid, userId);
@@ -218,8 +230,81 @@ export async function executeMyProp(
   if (options.reserveOne && targetIds.length!==1) return {content:'快捷使用一次只能对一个目标生效'};
   const targets = targetIds.slice(0, Math.min(targetIds.length, owned));
   const source = {owner:userId,propId};
+  // 青鸟啤酒：目标下一次成功发起使用任意可用道具时，整次使用被整体随机化（原效果完全不执行）。
+  if (await hasQingniaoNextProp(env.DB, gid, userId)) {
+    const validTargets: string[] = [];
+    const invalidLines: string[] = [];
+    if (env.BOT_TOKEN) {
+      for (const targetId of targets) {
+        try {
+          const roles = await getMemberRoles(env.BOT_TOKEN, gid, targetId);
+          if (roles) validTargets.push(targetId);
+          else invalidLines.push(`<@${targetId}>：找不到这个成员`);
+        } catch (e) {
+          console.error('[props] qingniao target verify error', e);
+          invalidLines.push(`<@${targetId}>：处理失败`);
+        }
+      }
+    } else validTargets.push(...targets);
+    if (validTargets.length) {
+      const consumed = await consumeQingniaoForPropUse(env.DB, gid, userId, propId, validTargets.length);
+      if (!consumed) return { content: '道具或青鸟啤酒影响状态已变化，本次未使用成功，请刷新背包后重试。' };
+      const chosen = rollQingniaoRandomEffectType();
+      const chosenMeta = getPropEffectMeta(chosen);
+      const chosenLabel = chosenMeta?.label || chosen;
+      const chosenUses = qingniaoRandomUses(chosen);
+      const okLines: string[] = [];
+      const failLines: string[] = [...invalidLines];
+      const normalizedIds: string[] = [];
+      const qBlockedNoticeLines: string[] = [];
+      let appliedCount = 0;
+      let qBlockedCount = 0;
+      for (const targetId of validTargets) {
+        try {
+          if (await hasPumpkinShellShield(env.DB, gid, targetId)) {
+            const blocked = await consumePumpkinShellShieldForExternal(env.DB, gid, targetId);
+            if (blocked) {
+              qBlockedCount++;
+              failLines.push(`<@${targetId}>：青鸟啤酒本次随机出的「${chosenLabel}」被南瓜壳抵挡，护盾已消耗。`);
+              qBlockedNoticeLines.push(`<@${targetId}>，<@${userId}>使用了「${prop.name}」，但被青鸟啤酒影响为「${chosenLabel}」，随后被「南瓜壳」抵挡，效果无效；护盾已消耗。`);
+              continue;
+            }
+          }
+          const left = await grantQingniaoRandomEffect(env.DB, gid, targetId, chosen);
+          appliedCount++;
+          normalizedIds.push(targetId);
+          okLines.push(`<@${targetId}>：受到青鸟啤酒影响，「${prop.name}」的原效果被替换为随机效果「${chosenLabel}」（当前剩余 ${left} 次）。`);
+        } catch (e) {
+          console.error('[props] qingniao random apply target error', targetId, e);
+          failLines.push(`<@${targetId}>：随机效果处理失败`);
+        }
+      }
+      const descLines = [
+        `青鸟啤酒生效：<@${userId}>本次使用「${prop.name}」被整体随机化，原道具消耗 ${validTargets.length} 个（按本次有效目标数）。整次使用只抽1个随机效果「${chosenLabel}」，对原目标统一生效：实际生效 ${appliedCount} 人${qBlockedCount ? `，被南瓜壳抵挡 ${qBlockedCount} 人` : ''}。`,
+        ...okLines,
+        ...(failLines.length ? ['未生效：', ...failLines] : []),
+        `青鸟啤酒随机池（8种等概率）：GPT翻译器、Claude翻译器、Deepseek翻译器、豆包翻译器、猫娘翻译器、口球、洗脚用红酒、满山红葡萄酒；抽到后按各自默认可生效次数生效（GPT/Claude/Deepseek/豆包/猫娘/红酒/火星文 ${GPTIFY_USES_PER_USE} 次，口球 ${KOUQIU_USES_PER_USE} 次）。`,
+      ];
+      const qNoticeParts: string[] = [];
+      if (normalizedIds.length) qNoticeParts.push(`${normalizedIds.map((id) => `<@${id}>`).join(' ')}，<@${userId}>对你使用了「${prop.name}」，但被青鸟啤酒影响，效果变为「${chosenLabel}」（${chosenUses} 次）。`);
+      if (qBlockedNoticeLines.length) qNoticeParts.push(qBlockedNoticeLines.join('\n\n'));
+      const noticeChannel = String(noticeChannelId || '').trim();
+      if (noticeChannel && env.BOT_TOKEN && qNoticeParts.length) {
+        try {
+          const nr = await fetch(`${API}/channels/${noticeChannel}/messages`, {
+            method: 'POST',
+            headers: { Authorization: `Bot ${env.BOT_TOKEN}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ embeds: [{ title: '青鸟啤酒生效 · 道具被随机化', description: qNoticeParts.join('\n\n').slice(0, 4000), color: MY_PROPS_THEME_COLOR, footer: { text: '尽情的享受吧，装兜吧' } }], allowed_mentions: { parse: ['users'] } }),
+          });
+          if (!nr.ok) console.error('[props] qingniao notice post failed:', nr.status);
+        } catch (e) { console.error('[props] qingniao notice post error', e); }
+      }
+      return { embeds: [{ title: '青鸟啤酒生效 · 道具被随机化', description: descLines.join('\n').slice(0, 4000), color: MY_PROPS_THEME_COLOR }] };
+    }
+    // 没有任何有效目标：保留青鸟状态与道具，继续走普通流程返回目标错误/数量提示。
+  }
   // 外部 Discord 操作无法加入数据库事务，先预占，再退回失败部分。
-  const external = ['BADTITLE','MILKTITLE','LAFITE_TITLE','ICE_WATERMELON'].includes(propEffect);
+  const external = ['BADTITLE','MILKTITLE','LAFITE_TITLE','ICE_WATERMELON','YONGCHUANG_BEER','ASCENDED_SAKE'].includes(propEffect);
   if (external) {
     const res = await env.DB.prepare(`UPDATE prop_inventory SET quantity=quantity-?,updated_at=datetime('now')
       WHERE guild_id=? AND user_id=? AND prop_id=? AND quantity>=?`).bind(targets.length,gid,userId,propId,targets.length).run();
@@ -227,10 +312,12 @@ export async function executeMyProp(
   }
 
   let successCount = 0;
+  let blockedCount = 0;
   const affectedIds: string[] = [];
   const okLines: string[] = [];
   const failLines: string[] = [];
   const rottenNoticeLines: string[] = [];
+  const blockedNoticeLines: string[] = [];
 
   for (const targetId of targets) {
     try {
@@ -241,6 +328,56 @@ export async function executeMyProp(
           failLines.push(`<@${targetId}>：找不到这个成员`);
           continue;
         }
+      }
+      if (propEffect === 'PUMPKIN_SHELL') {
+        const applied = await applyPumpkinShellShield(env.DB, gid, userId, propId, targetId);
+        if (!applied) { failLines.push(`<@${targetId}>：你的「南瓜壳」数量已变化，请刷新背包后重试`); continue; }
+        successCount++;
+        affectedIds.push(targetId);
+        okLines.push(`<@${targetId}>：南瓜壳生效，获得1层防护（当前仅1层，重复使用只刷新不叠加）；下一次受到其他可用道具效果时无效。`);
+        continue;
+      }
+      // 南瓜壳护盾：南瓜壳本身只刷新护盾；其他任何可用道具效果在产生副作用前先判定/消耗护盾。
+      if (await hasPumpkinShellShield(env.DB, gid, targetId)) {
+        const blocked = external
+          ? await consumePumpkinShellShieldForExternal(env.DB, gid, targetId)
+          : await consumePumpkinShellShieldWithProp(env.DB, gid, userId, propId, targetId);
+        if (blocked) {
+          successCount++;
+          blockedCount++;
+          okLines.push(`<@${targetId}>：南瓜壳生效，「${prop.name}」的本次效果无效；护盾已消耗，你的道具已消耗1个。`);
+          blockedNoticeLines.push(`<@${targetId}>，<@${userId}>对你使用了道具「${prop.name}」，但被「南瓜壳」抵挡，本次效果无效；护盾已消耗，攻击者道具已消耗。`);
+          continue;
+        }
+        if (!external && await hasPumpkinShellShield(env.DB, gid, targetId)) {
+          failLines.push(`<@${targetId}>：你的「${prop.name}」数量已变化，本次未生效也未扣道具`);
+          continue;
+        }
+        // 护盾刚好被并发消耗：没有扣本次攻击者道具，继续按无护盾正常结算本次效果。
+      }
+      if (propEffect === 'QINGNIAO_BEER') {
+        const applied = await applyQingniaoBeer(env.DB, gid, userId, propId, targetId);
+        if (!applied) { failLines.push(`<@${targetId}>：你的「青鸟啤酒」数量已变化，请刷新背包后重试`); continue; }
+        successCount++;
+        affectedIds.push(targetId);
+        okLines.push(`<@${targetId}>：被青鸟啤酒影响，接下来1次成功发起使用任意可用道具时，整次使用只抽1个随机次数/文字效果并对全部原目标生效（独立状态仅1层，重复使用重置为下1次，不叠加）。`);
+        continue;
+      }
+      if (isObituaryProp) {
+        const profile = await getGuildMemberProfile(env.BOT_TOKEN || '', gid, targetId);
+        if (!profile) { failLines.push(`<@${targetId}>：找不到这个成员的昵称/头像资料，讣告未发送`); continue; }
+        const obituaryChannelId = String(noticeChannelId || '').trim();
+        const picked = rollObituary();
+        const content = buildObituaryContent(targetId, obituaryDate(), picked.cause, picked.fate);
+        const sent = await sendObituaryWebhook(env, gid, obituaryChannelId, targetId, profile, content);
+        if (!sent.ok) { failLines.push(`<@${targetId}>：${sent.error || '讣告发送失败'}`); continue; }
+        successCount++;
+        affectedIds.push(targetId);
+        const reactionNote = sent.prayAdded
+          ? '主 Bot 已自动给该讣告消息添加🙏（:pray:）反应。'
+          : `讣告已发送，但🙏（:pray:）反应添加失败${sent.reactionError ? `（${sent.reactionError}）` : ''}；本次仍视为发送成功并消耗1个。`;
+        okLines.push(`<@${targetId}>：已以其昵称/头像成功发送讣告（病因：${picked.cause}；死因：${picked.fate}）。${reactionNote}`);
+        continue;
       }
       if (propEffect === 'BADTITLE' || propEffect === 'MILKTITLE' || propEffect === 'LAFITE_TITLE') {
         if (!env.BOT_TOKEN) throw new Error('Bot 未配置');
@@ -275,10 +412,17 @@ export async function executeMyProp(
         affectedIds.push(targetId);
         okLines.push(`<@${targetId}>：下 ${CATGIRL_USES_PER_USE} 次说话会被改写成猫娘腔（当前剩余 ${left} 次）`);
       } else if (propEffect === 'KOUQIU') {
-        const left = await grantExclusiveCountEffect(env.DB,gid,targetId,'KOUQIU',KOUQIU_USES_PER_USE,source);
+        // 口球固定生效下1次：重复使用重置为1，不累加；随机道具仍按自身1次/2次规则。
+        const left = await grantExclusiveCountEffect(env.DB,gid,targetId,'KOUQIU',KOUQIU_USES_PER_USE,source,undefined,true);
         successCount++;
         affectedIds.push(targetId);
         okLines.push(`<@${targetId}>：下 ${KOUQIU_USES_PER_USE} 次说话会被改写成「呜呜呜♥」（当前剩余 ${left} 次）`);
+      } else if (propEffect === 'TEXT_REVERSE') {
+        // 新洗脚用红酒：固定重置为下5次，不累加；仍按次数型效果互斥覆盖。
+        const left = await grantExclusiveCountEffect(env.DB,gid,targetId,'TEXT_REVERSE',TEXT_REVERSE_USES_PER_USE,source,undefined,true);
+        successCount++;
+        affectedIds.push(targetId);
+        okLines.push(`<@${targetId}>：下 ${TEXT_REVERSE_USES_PER_USE} 次说话会颠倒（当前剩余 ${left} 次）`);
       } else if (propEffect === 'WINE_TRUNCATE') {
         const left = await grantExclusiveCountEffect(env.DB,gid,targetId,'WINE_TRUNCATE',WINE_TRUNCATE_USES_PER_USE,source);
         successCount++;
@@ -289,6 +433,16 @@ export async function executeMyProp(
         successCount++;
         affectedIds.push(targetId);
         okLines.push(`<@${targetId}>：下 ${HUOXINGWEN_USES_PER_USE} 次说话会变成火星文（当前剩余 ${left} 次）`);
+      } else if (propEffect === 'WUSU_STUTTER') {
+        const left = await grantExclusiveCountEffect(env.DB,gid,targetId,'WUSU_STUTTER',WUSU_STUTTER_USES_PER_USE,source);
+        successCount++;
+        affectedIds.push(targetId);
+        okLines.push(`<@${targetId}>：下 ${WUSU_STUTTER_USES_PER_USE} 次成功改写的说话会变大舌头（当前剩余 ${left} 次）`);
+      } else if (propEffect === 'TAISA_TRANSLATOR') {
+        const left = await grantExclusiveCountEffect(env.DB,gid,targetId,'TAISA_TRANSLATOR',TAISA_TRANSLATOR_USES_PER_USE,source);
+        successCount++;
+        affectedIds.push(targetId);
+        okLines.push(`<@${targetId}>：下 ${TAISA_TRANSLATOR_USES_PER_USE} 次说话会被翻译成协和语，像大佐（当前剩余 ${left} 次）`);
       } else if (propEffect === 'PHANTOM') {
         const left = await grantExclusiveCountEffect(env.DB,gid,targetId,'PHANTOM',PHANTOM_USES_PER_USE,source, [disguiseId,disguiseName,disguiseAvatar]);
         successCount++;
@@ -341,13 +495,19 @@ export async function executeMyProp(
     return { content: [`「${prop.name}」没有对任何目标生效，未扣除道具。`, ...failLines].join('\n').slice(0, 1900) };
   }
   const mine = Math.max(0, owned - successCount);
-  const descLines: string[] = [`已对 ${successCount} 个目标使用「${prop.name}」成功，消耗 ${successCount} 个（按实际生效人数计）。`];
+  const appliedCount = successCount - blockedCount;
+  const descLines: string[] = [blockedCount > 0
+    ? `已对 ${successCount} 个目标使用「${prop.name}」，消耗 ${successCount} 个；其中 ${blockedCount} 个被「南瓜壳」抵挡，效果无效。`
+    : `已对 ${successCount} 个目标使用「${prop.name}」成功，消耗 ${successCount} 个（按实际生效人数计）。`];
   descLines.push(...okLines);
-  if (propEffect === 'CLAUDE') descLines.push('检测规则：发言含简体中文、繁体中文或中文标点（按后台开关与自定义正则；只命中才扣次数）。');
-      if (propEffect === 'ROTTEN_TOMATO') descLines.push('目标身上原有的次数道具效果已被覆盖，随机获得上述效果 1 次；烂番茄效果同时仅存在一个，后续使用其他道具会覆盖。');
-      else if (propEffect === 'UNDESCRIBABLE_FOOD') descLines.push('目标身上原有的次数道具效果已被覆盖，随机获得上述效果 2 次；后续使用其他道具会覆盖。');
-      else if (propEffect === 'ICE_WATERMELON') descLines.push('冰西瓜禁言可叠加，上限 60 秒；目标身上由烂番茄赋予的效果（若有）已被覆盖。');
-  else if (propEffect !== 'CLAUDE' && propEffect !== 'BADTITLE' && propEffect !== 'MILKTITLE' && propEffect !== 'LAFITE_TITLE') descLines.push('目标身上之前生效的其他翻译器道具效果已被覆盖。');
+  if (propEffect === 'PUMPKIN_SHELL') descLines.push('对指定的一名群友使用，使其下一次受到的道具效果无效');
+  else if (propEffect === 'QINGNIAO_BEER') descLines.push('对指定的一名群友使用，使其下一次使用的道具变为随机效果');
+  else if (isObituaryProp) descLines.push('指定一个群友，使其发一张自己的讣告');
+  else if (appliedCount > 0 && propEffect === 'CLAUDE') descLines.push('检测规则：发言含简体中文、繁体中文或中文标点（按后台开关与自定义正则；只命中才扣次数）。');
+      if (appliedCount > 0 && propEffect === 'ROTTEN_TOMATO') descLines.push('目标身上原有的次数道具效果已被覆盖，随机获得上述效果 1 次；烂番茄效果同时仅存在一个，后续使用其他道具会覆盖。');
+      else if (appliedCount > 0 && propEffect === 'UNDESCRIBABLE_FOOD') descLines.push('目标身上原有的次数道具效果已被覆盖，随机获得上述效果 2 次；后续使用其他道具会覆盖。');
+      else if (appliedCount > 0 && propEffect === 'ICE_WATERMELON') descLines.push('冰西瓜禁言可叠加，上限 60 秒；目标身上由烂番茄赋予的效果（若有）已被覆盖。');
+  else if (appliedCount > 0 && propEffect !== 'CLAUDE' && propEffect !== 'BADTITLE' && propEffect !== 'MILKTITLE' && propEffect !== 'LAFITE_TITLE' && propEffect !== 'PUMPKIN_SHELL' && propEffect !== 'QINGNIAO_BEER' && propEffect !== 'YONGCHUANG_BEER' && propEffect !== 'ASCENDED_SAKE') descLines.push('目标身上之前生效的其他翻译器道具效果已被覆盖。');
   if (failLines.length) descLines.push('未生效（不扣道具）：', ...failLines);
   if (targetIds.length > targets.length) descLines.push(`你的「${prop.name}」只有 ${owned} 个，只对前 ${targets.length} 个对象尝试生效。`);
 
@@ -359,9 +519,14 @@ export async function executeMyProp(
   if (noticeChannel && env.BOT_TOKEN) {
     try {
       const effectText = renderPropEffectText(String(prop.effect || '').trim(), propEffect, forceBotCfg) || '—';
-      const noticeDescription = (propEffect === 'ROTTEN_TOMATO' || propEffect === 'UNDESCRIBABLE_FOOD') && rottenNoticeLines.length
-        ? rottenNoticeLines.join('\n\n')
-        : `${affectedIds.map((id) => `<@${id}>`).join(' ')}，有人对你使用了道具「${prop.name}」\n效果：${effectText}`;
+      const noticeParts: string[] = [];
+      if (affectedIds.length) {
+        noticeParts.push((propEffect === 'ROTTEN_TOMATO' || propEffect === 'UNDESCRIBABLE_FOOD') && rottenNoticeLines.length
+          ? rottenNoticeLines.join('\n\n')
+          : `${affectedIds.map((id) => `<@${id}>`).join(' ')}，有人对你使用了道具「${prop.name}」\n效果：${effectText}`);
+      }
+      if (blockedNoticeLines.length) noticeParts.push(blockedNoticeLines.join('\n\n'));
+      const noticeDescription = noticeParts.join('\n\n');
       const noticeEmbed = {
         title: '有人使用了道具',
         description: noticeDescription.slice(0, 4000),
@@ -382,7 +547,7 @@ export async function executeMyProp(
     }
   }
 
-  return { embeds: [{ title: '使用成功', description: desc.slice(0, 4000), color: MY_PROPS_THEME_COLOR }] };
+  return { embeds: [{ title: blockedCount > 0 ? '使用结果' : '使用成功', description: desc.slice(0, 4000), color: MY_PROPS_THEME_COLOR }] };
 }
 
 /** 兼容原斜杠命令调用：把共享执行结果封装回 Discord 交互响应。 */

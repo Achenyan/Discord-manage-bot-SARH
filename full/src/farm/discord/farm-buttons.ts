@@ -12,7 +12,7 @@ export async function handleFarmButton(env: Env, interaction: any, ctx: Executio
   if (cid.startsWith('farm_reland_')) return await handleFarmRelandButton(env, interaction, ctx);
 
   // 植物操作：先立即 ack（DEFERRED_UPDATE_MESSAGE，避免 3 秒超时），实际逻辑放到 waitUntil 里执行
-  let am = /^farm_action:(\d+):(harvest|uproot|weed|water|compost|place_mine|mutation_herbicide)$/.exec(cid);
+  let am = /^farm_action:(\d+):(harvest|uproot|weed|water|compost|place_mine|mutation_herbicide|mutation_koujiao)$/.exec(cid);
   if (am) {
     const slot = Number(am[1]);
     if (!Number.isInteger(slot) || slot < 0 || slot >= FARM_SLOT_COUNT) return jsonResp(ephemeral('未知地块'));

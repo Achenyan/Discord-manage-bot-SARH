@@ -111,9 +111,12 @@ export const CLAUDE_USES_PER_USE = 5;
 export const DEEPSEEK_USES_PER_USE = 5;
 export const DOUBAO_USES_PER_USE = 5;
 export const CATGIRL_USES_PER_USE = 5;
-export const KOUQIU_USES_PER_USE = 5;
+export const KOUQIU_USES_PER_USE = 1;
 export const WINE_TRUNCATE_USES_PER_USE = 5;
+export const TEXT_REVERSE_USES_PER_USE = 5;
 export const HUOXINGWEN_USES_PER_USE = 5;
+export const WUSU_STUTTER_USES_PER_USE = 5;
+export const TAISA_TRANSLATOR_USES_PER_USE = 5;
 export const PHANTOM_USES_PER_USE = 5;
 
 interface CountEffectOps {
@@ -154,7 +157,10 @@ const doubaoOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.DOUBAO);
 const catgirlOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.CATGIRL);
 const kouqiuOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.KOUQIU);
 const wineTruncateOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.WINE_TRUNCATE);
+const textReverseOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.TEXT_REVERSE);
 const huoxingwenOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.HUOXINGWEN);
+const wusuStutterOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.WUSU_STUTTER);
+const taisaTranslatorOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.TAISA_TRANSLATOR);
 const phantomOps = createCountEffectOps(COUNT_PROP_EFFECT_TABLES.PHANTOM);
 
 export const getGptifyRemaining = gptOps.get;
@@ -192,10 +198,25 @@ export const addWineTruncateUses = wineTruncateOps.add;
 export const consumeWineTruncateUse = wineTruncateOps.consume;
 export const clearWineTruncateUses = wineTruncateOps.clear;
 
+export const getTextReverseRemaining = textReverseOps.get;
+export const addTextReverseUses = textReverseOps.add;
+export const consumeTextReverseUse = textReverseOps.consume;
+export const clearTextReverseUses = textReverseOps.clear;
+
 export const getHuoxingwenRemaining = huoxingwenOps.get;
 export const addHuoxingwenUses = huoxingwenOps.add;
 export const consumeHuoxingwenUse = huoxingwenOps.consume;
 export const clearHuoxingwenUses = huoxingwenOps.clear;
+
+export const getWusuStutterRemaining = wusuStutterOps.get;
+export const addWusuStutterUses = wusuStutterOps.add;
+export const consumeWusuStutterUse = wusuStutterOps.consume;
+export const clearWusuStutterUses = wusuStutterOps.clear;
+
+export const getTaisaTranslatorRemaining = taisaTranslatorOps.get;
+export const addTaisaTranslatorUses = taisaTranslatorOps.add;
+export const consumeTaisaTranslatorUse = taisaTranslatorOps.consume;
+export const clearTaisaTranslatorUses = taisaTranslatorOps.clear;
 
 export const consumePhantomUse = phantomOps.consume;
 export const clearPhantomUses = phantomOps.clear;
@@ -258,21 +279,27 @@ function consumeSource(db:D1Database, guildId:string, source:PropSource) {
 }
 
 export async function grantExclusiveCountEffect(db:D1Database,guildId:string,userId:string,
-  type:typeof COUNT_PROP_EFFECT_TYPES[number], uses:number, source:PropSource, disguise?:[string,string,string]) {
+  type:typeof COUNT_PROP_EFFECT_TYPES[number], uses:number, source?:PropSource, disguise?:[string,string,string], resetToUses = false) {
   const table = COUNT_PROP_EFFECT_TABLES[type];
   const fields = disguise ? ',disguise_user_id,disguise_name,disguise_avatar' : '';
   const values = disguise ? ',?,?,?' : '';
   const update = disguise ? ',disguise_user_id=excluded.disguise_user_id,disguise_name=excluded.disguise_name,disguise_avatar=excluded.disguise_avatar' : '';
-  const statements = consumeSource(db,guildId,source);
+  const statements = source ? consumeSource(db,guildId,source) : [];
   for (const other of COUNT_PROP_EFFECT_TYPES) {
     if (other!==type) statements.push(db.prepare(`UPDATE ${COUNT_PROP_EFFECT_TABLES[other]} SET remaining=0,updated_at=datetime('now')
       WHERE guild_id=? AND user_id=? AND remaining>0`).bind(guildId,userId));
   }
+  const conflictUpdate = resetToUses
+    ? `remaining=excluded.remaining, updated_at=datetime('now')${update}`
+    : `remaining=excluded.remaining+CASE WHEN EXISTS
+        (SELECT 1 FROM rotten_tomato_targets WHERE guild_id=? AND user_id=? AND effect_type=?) THEN 0 ELSE remaining END,
+        updated_at=datetime('now')${update}`;
+  const upsertBinds = resetToUses
+    ? [guildId,userId,uses,...(disguise ?? [])]
+    : [guildId,userId,uses,...(disguise ?? []),guildId,userId,type];
   statements.push(
     db.prepare(`INSERT INTO ${table} (guild_id,user_id,remaining,updated_at${fields}) VALUES (?,?,?,datetime('now')${values})
-      ON CONFLICT(guild_id,user_id) DO UPDATE SET remaining=excluded.remaining+CASE WHEN EXISTS
-        (SELECT 1 FROM rotten_tomato_targets WHERE guild_id=? AND user_id=? AND effect_type=?) THEN 0 ELSE remaining END,
-        updated_at=datetime('now')${update}`).bind(guildId,userId,uses,...(disguise ?? []),guildId,userId,type),
+      ON CONFLICT(guild_id,user_id) DO UPDATE SET ${conflictUpdate}`).bind(...upsertBinds),
     db.prepare('DELETE FROM rotten_tomato_targets WHERE guild_id=? AND user_id=?').bind(guildId,userId),
     db.prepare(`SELECT remaining FROM ${table} WHERE guild_id=? AND user_id=?`).bind(guildId,userId),
   );

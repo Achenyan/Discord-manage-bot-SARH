@@ -44,7 +44,7 @@ export async function handleFarmShopSave(request: Request, env: Env): Promise<Re
   const recRewardType = String(b.reward_type ?? '').trim().toUpperCase() === 'SENIORITY' || (String(b.reward_type ?? '').trim() === '' && rewardSeniorityRaw > 0) ? 'SENIORITY' : 'ROLE';
 
   if (!name || name.length > 200) return jsonError(400, '商品名称必填（最多 200 字符，可含 <:名字:ID> 自定义表情）');
-  if (!FARM_ITEM_TYPES.includes(itemType as (typeof FARM_ITEM_TYPES)[number])) return jsonError(400, '农场商店类别仅支持：种子 / 粮食回收 / 农具');
+  if (!FARM_ITEM_TYPES.includes(itemType as (typeof FARM_ITEM_TYPES)[number])) return jsonError(400, '农场商店类别仅支持：种子 / 粮食回收 / 农具 / 食材采购');
   if (perUserLimit !== null && perUserLimit < 0) return jsonError(400, '每人限购必须为非负整数或留空');
   if (stock !== null && stock < 0) return jsonError(400, '库存必须为非负整数或留空');
   if (!Number.isInteger(restockTo) || restockTo < 0) return jsonError(400, '补货值必须为非负整数（0=未设置）');
@@ -124,6 +124,9 @@ export async function handleFarmShopSave(request: Request, env: Env): Promise<Re
         .sort(([a], [b]) => FARM_WORKSHOP_PRODUCT_DEFS.findIndex((p) => p.key === a) - FARM_WORKSHOP_PRODUCT_DEFS.findIndex((p) => p.key === b))
         .map(([product_key, quantity]) => ({ currency: FARM_SHOP_PRODUCTION_CURRENCY, crop_id: 0, exhibit_key: '', product_key, quantity })),
     ];
+  } else if (itemType === 'FARM_FOOD') {
+    if (priceRaw === null || priceRaw <= 0) return jsonError(400, '食材价格必须为正整数（资历）');
+    price = priceRaw;
   } else if (itemType === 'SEED') {
     if (priceRaw === null || priceRaw <= 0) return jsonError(400, '种子价格必须为正整数（资历）');
     if (!(seedCropIdRaw > 0)) return jsonError(400, '种子必须选择对应的作物');

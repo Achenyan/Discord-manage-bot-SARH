@@ -125,7 +125,7 @@ export async function buildVisitPayload(env: Env, gid: string, visit: any): Prom
       growthMinutes: effectiveGrowthMinutes,
       rawGrowthMinutes,
       effectiveGrowthMinutes,
-      yieldPct: Math.max(0, Math.trunc(Number(row.tool_yield_pct) || 0)) + (toolKind === 'FERTILIZER' ? Math.max(0, Math.trunc(Number(visitorFertTech?.fertilizerYieldPct) || 0)) : 0),
+      yieldPct: (() => { const raw = Math.trunc(Number(row.tool_yield_pct) || 0); return raw < 0 ? raw : raw + (toolKind === 'FERTILIZER' ? Math.max(0, Math.trunc(Number(visitorFertTech?.fertilizerYieldPct) || 0)) : 0); })(),
       icon: toolIconForRow(row),
     });
   }

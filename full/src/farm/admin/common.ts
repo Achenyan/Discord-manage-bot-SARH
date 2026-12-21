@@ -7,7 +7,7 @@ export function farmGuildId(env: Env): string {
 
 export const FARM_SHOP_ID_RE = /^\d{6,25}$/;
 export const FARM_SHOP_KEY = 'farm' as const;
-export const FARM_SHOP_ITEM_TYPES = ['SEED', 'FARM_RECYCLE', 'FARM_TOOL'] as const;
+export const FARM_SHOP_ITEM_TYPES = ['SEED', 'FARM_RECYCLE', 'FARM_TOOL', 'FARM_FOOD'] as const;
 
 export function farmShopNumOrNull(value: unknown): number | null {
   if (value === null || value === undefined || String(value).trim() === '') return null;

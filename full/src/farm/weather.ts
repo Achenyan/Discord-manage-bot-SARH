@@ -5,6 +5,8 @@ import { FarmCrop, listFarmCrops } from './crops';
 import { FARM_LANDS, FarmLandDef, farmD1Changes, getFarmLand } from './foundation';
 import { FarmPlot, FarmPlotBuff, getFarmCompostBonusPct, getFarmEffectiveWeedCount, getFarmGrowthForPlot, getFarmHarvestAmount, getFarmPlotLandForCrop, normalizeFarmWeatherHarvestMultiplier, parseFarmSunBonusPcts, parseFarmSunEvents, parseFarmWaterTimes } from './growth';
 import { attachWeatherEffects } from './tech-effects';
+import { isFarmWeatherAffectableStage } from './ornamental';
+import { applyFarmFoodYieldMultiplier } from './food-effects';
 // ---------------- FS农场 · 天气系统 ----------------
 
 export type FarmWeatherKey = 'sunny' | 'cloudy' | 'light_rain' | 'storm' | 'manure_rain';
@@ -92,21 +94,22 @@ function isKnownFarmWeatherKey(raw: unknown): raw is FarmWeatherKey {
  * 收音机天气预报：90% 报出真实下一场天气；10% 出错，报成另一种天气。
  * rand 可注入以便测试；一次预报只调用它两次（是否出错、出错时选哪一种）。
  */
-export function getFarmRadioForecast(actualNext: FarmWeatherDef, rand: () => number = Math.random): FarmWeatherDef {
+export function getFarmRadioForecast(actualNext: FarmWeatherDef, rand: () => number = Math.random, errorReductionPct: number = 0): FarmWeatherDef {
   const actual = isKnownFarmWeatherKey(actualNext?.key) ? actualNext : getFarmWeatherDef('cloudy');
   const roll = Math.max(0, Math.min(0.999999999, Number(rand()) || 0));
-  if (roll >= FARM_RADIO_FORECAST_ERROR_RATE) return actual;
+  const errorRate = Math.max(0, FARM_RADIO_FORECAST_ERROR_RATE - Math.max(0, Number(errorReductionPct) || 0) / 100);
+  if (roll >= errorRate) return actual;
   const wrongPool = FARM_WEATHERS.filter((w) => w.key !== actual.key);
   const pickRoll = Math.max(0, Math.min(0.999999999, Number(rand()) || 0));
   return wrongPool[Math.min(wrongPool.length - 1, Math.floor(pickRoll * wrongPool.length))];
 }
 
 /** 天气详情统一文案：拥有收音机时在末尾括号内附加下一次天气。 */
-export function buildFarmWeatherDetailLine(info: FarmWeatherInfo, hasRadio: boolean, rand: () => number = Math.random): string {
+export function buildFarmWeatherDetailLine(info: FarmWeatherInfo, hasRadio: boolean, rand: () => number = Math.random, errorReductionPct: number = 0): string {
   let line = `当前天气：${info.weather.name}（${info.weather.effectText}）`;
   if (hasRadio) {
     const actualNext = info.nextWeather && isKnownFarmWeatherKey(info.nextWeather.key) ? info.nextWeather : getFarmWeatherDef('cloudy');
-    const forecast = getFarmRadioForecast(actualNext, rand);
+    const forecast = getFarmRadioForecast(actualNext, rand, errorReductionPct);
     line += `（下次天气：${forecast.name}）`;
   }
   return line;
@@ -252,7 +255,7 @@ async function processFarmWeatherEvent(env: Env, event: FarmWeatherEventRow, now
           const land = landByUser.get(String(p.user_id)) || FARM_LANDS[0];
           const plotLand = getFarmPlotLandForCrop(p, land);
           const growth = getFarmGrowthForPlot(crop, p, nowMs, land);
-          if (growth.stageIndex < 3) {
+          if (isFarmWeatherAffectableStage(crop, growth.stageIndex)) {
             const sunny = parseFarmSunEvents(p.weather_sun_events);
             const waterTimes = parseFarmWaterTimes(p.water_times);
             if (event.weather === 'sunny') {
@@ -277,8 +280,8 @@ async function processFarmWeatherEvent(env: Env, event: FarmWeatherEventRow, now
               if (Number(p.weather_storm_hit) !== 1) {
                 const mult = normalizeFarmWeatherHarvestMultiplier(p.weather_harvest_mult);
                 const buffKey = `${p.user_id}:${p.slot}`;
-                const estimate = getFarmHarvestAmount(crop, plotLand, {
-                  weedCount: getFarmEffectiveWeedCount(plotLand, p.weed_mask),
+                const estimateRaw = getFarmHarvestAmount(crop, plotLand, {
+                  weedCount: getFarmEffectiveWeedCount(plotLand, p.weed_mask, p),
                   weedBonusPct: parseFarmPlotLandSnapshot(p.land_snapshot).weedBonusPct ?? 10,
                   compost: buffBySlot.has(buffKey),
                   compostBonusPct: buffBySlot.has(buffKey) ? buffBySlot.get(buffKey) : undefined,
@@ -286,6 +289,7 @@ async function processFarmWeatherEvent(env: Env, event: FarmWeatherEventRow, now
                   fertilizerPct: Number(p.fert_yield_pct) || 0,
                   techYieldPct: Number(p.tech_tree_yield_pct) || 0,
                 });
+                const estimate = applyFarmFoodYieldMultiplier(estimateRaw, p.food_yield_mult);
                 if (estimate <= 1) {
                   sets.push('weather_destroyed = 1');
                 } else {

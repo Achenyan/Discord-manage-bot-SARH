@@ -558,7 +558,7 @@ export async function handleTestGrant(request: Request, env: Env): Promise<Respo
   const rawTarget = b.targetUserId;
   if (typeof rawTarget !== 'string') return jsonError(400, '请选择要发放的用户');
   const targetUserId = rawTarget.trim();
-  if (!/^\d{17,20}$/.test(targetUserId)) return jsonError(400, '请选择要发放的用户（Discord 用户 ID 格式不正确）');
+  if (!/^(?:\d{17,20}|acy-owner|acy_[0-9a-f]{24})$/i.test(targetUserId)) return jsonError(400, '请选择要发放的用户（Discord 用户 ID 或 acy 测试账号 ID 格式不正确）');
   // 测试模式必须开启
   const cfg = await getSeniorityConfig(env.DB, gid);
   if (cfg.test_mode !== 1) return jsonError(400, '请先开启资历测试模式');

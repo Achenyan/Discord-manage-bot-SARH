@@ -38,6 +38,14 @@ export interface FarmCrop {
   id: number;
   guild_id: string;
   name: string;
+  /** 观赏作物标记：1=花坛专属六阶段观赏作物（无巨大化） */
+  ornamental: number;
+  /** 种子 → 幼苗期 所需分钟（仅观赏作物使用） */
+  grow_seed_minutes: number;
+  /** 结果期 → 枯萎期 所需分钟（仅观赏作物使用） */
+  grow_wither_minutes: number;
+  /** 作物果实名（观赏作物：玫瑰花束/风信子花束/绣球花束） */
+  fruit_name: string;
   /** 种子阶段表情（主表情） */
   emoji: string;
   emoji_seedling: string;
@@ -65,7 +73,7 @@ export interface FarmCrop {
 export async function listFarmCrops(db: D1Database, guildId: string): Promise<FarmCrop[]> {
   const rows = await db
     .prepare(
-      'SELECT id, guild_id, name, emoji, emoji_seedling, emoji_growing, emoji_flowering, emoji_fruiting, effect, effect_type, attributes, grow_seedling_minutes, grow_growing_minutes, grow_flowering_minutes, harvest_amount, long_term, enabled, created_at FROM farm_crops WHERE guild_id = ? ORDER BY id ASC'
+      'SELECT id, guild_id, name, ornamental, grow_seed_minutes, grow_wither_minutes, fruit_name, emoji, emoji_seedling, emoji_growing, emoji_flowering, emoji_fruiting, effect, effect_type, attributes, grow_seedling_minutes, grow_growing_minutes, grow_flowering_minutes, harvest_amount, long_term, enabled, created_at FROM farm_crops WHERE guild_id = ? ORDER BY id ASC'
     )
     .bind(guildId)
     .all<FarmCrop>();
@@ -75,7 +83,7 @@ export async function listFarmCrops(db: D1Database, guildId: string): Promise<Fa
 export async function getFarmCrop(db: D1Database, guildId: string, id: number): Promise<FarmCrop | null> {
   return db
     .prepare(
-      'SELECT id, guild_id, name, emoji, emoji_seedling, emoji_growing, emoji_flowering, emoji_fruiting, effect, effect_type, attributes, grow_seedling_minutes, grow_growing_minutes, grow_flowering_minutes, harvest_amount, long_term, enabled, created_at FROM farm_crops WHERE guild_id = ? AND id = ?'
+      'SELECT id, guild_id, name, ornamental, grow_seed_minutes, grow_wither_minutes, fruit_name, emoji, emoji_seedling, emoji_growing, emoji_flowering, emoji_fruiting, effect, effect_type, attributes, grow_seedling_minutes, grow_growing_minutes, grow_flowering_minutes, harvest_amount, long_term, enabled, created_at FROM farm_crops WHERE guild_id = ? AND id = ?'
     )
     .bind(guildId, id)
     .first<FarmCrop>();

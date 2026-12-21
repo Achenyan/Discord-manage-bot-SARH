@@ -1,5 +1,16 @@
+@font-face {
+  font-family: "MinecraftWeb";
+  src: url("./assets/fonts/Minecraft.ttf") format("truetype");
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+  /* 该字体的 U+00B7（·）与 U+00D7（×）字形异常，排除这两个码点，让浏览器仅对它们回退到下一个原字体 */
+  unicode-range: U+0000-00B6, U+00B8-00D6, U+00D8-10FFFF;
+}
+
 :root {
   --radius: 12px;
+  --font-minecraft: "MinecraftWeb", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
 }
 
 /* 黄土地：蜂蜜黄 + 橄榄绿，避免直接照搬土地的纯黄色 */
@@ -10,7 +21,7 @@ html, body { margin: 0; padding: 0; }
 body {
   min-height: 100vh;
   color: var(--ink);
-  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+  font-family: var(--font-minecraft);
   font-size: 14px;
   line-height: 1.55;
   background-color: var(--bg);
@@ -20,7 +31,7 @@ body {
   background-repeat: no-repeat;
   background-attachment: fixed;
 }
-button, input, select { font: inherit; }
+button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 [hidden] { display: none !important; }
 
@@ -120,14 +131,6 @@ h3 { margin: 0 0 12px; font-size: 16px; color: var(--brown-dark); }
 .weather-title { font-weight: 800; color: var(--brown-dark); font-size: 15px; white-space: nowrap; }
 .weather-effect { color: var(--muted); font-size: 13px; flex: 1; min-width: 220px; }
 .weather-timer { color: var(--brown); font-size: 12px; white-space: nowrap; background: var(--paper); border: 1px solid var(--line); padding: 4px 8px; border-radius: 6px; }
-.farm-tax-bar {
-  display: flex; flex-direction: column; justify-content: center; gap: 2px;
-  padding: 8px 12px; background: var(--weather-bg); border: 1px solid var(--border);
-  border-radius: var(--radius); color: var(--ink-soft); font-size: 12px; line-height: 1.45;
-}
-.farm-tax-title { font-weight: 800; color: var(--brown-dark); font-size: 13px; white-space: nowrap; }
-.farm-tax-text { color: var(--muted); white-space: nowrap; }
-
 .notice-box {
   margin: 0 0 12px; padding: 11px 15px; white-space: pre-line;
   background: var(--notice-bg); border: 1px solid var(--notice-border); border-left: 5px solid var(--gold);
@@ -216,6 +219,12 @@ h3 { margin: 0 0 12px; font-size: 16px; color: var(--brown-dark); }
   box-shadow: 0 12px 28px rgba(75, 52, 27, 0.18);
   user-select: none;
 }
+.farm-stage.is-4x4 { aspect-ratio: 1024 / 1024; }
+.farm-stage.is-flowerbed { aspect-ratio: 1024 / 256; }
+.flowerbed-area { margin-top: 0; }
+.farm-stage-wrap.has-flowerbed > .farm-stage:not(.flowerbed-stage) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.flowerbed-stage { margin-top: -1px; border-color: #506b3d; border-top-left-radius: 0; border-top-right-radius: 0; }
+.flowerbed-stage .plot-hit.is-empty .plot-caption { background: rgba(44, 62, 34, 0.7); }
 .farm-legend { margin-top: 8px; color: var(--muted); font-size: 12px; }
 
 .plot-hit {
@@ -237,9 +246,9 @@ h3 { margin: 0 0 12px; font-size: 16px; color: var(--brown-dark); }
 .plot-hit.is-giant .plot-caption { background: rgba(58, 45, 25, 0.82); color: #ffe5a3; }
 
 .crop-sprite, .giant-sprite, .giant-pit { position: absolute; pointer-events: none; background-repeat: no-repeat; image-rendering: pixelated; }
-    .crop-sprite { background-image: var(--asset-plants); background-size: 500% 600%; z-index: 2; }
+    .crop-sprite { background-image: var(--asset-plants); background-size: 500% 800%; z-index: 2; }
 .giant-pit { background-image: var(--asset-giant-pits); background-size: 300% 100%; z-index: 1; }
-    .giant-sprite { background-image: var(--asset-giants); background-size: 600% 100%; z-index: 2; }
+    .giant-sprite { background-image: var(--asset-giants); background-size: 800% 100%; z-index: 2; }
 .giant-sprite.is-gold { background-image: var(--asset-golden-giants); }
 .potato-mine-explosion { position: absolute; z-index: 6; pointer-events: none; image-rendering: pixelated; object-fit: contain; user-select: none; }
 
@@ -274,7 +283,7 @@ h3 { margin: 0 0 12px; font-size: 16px; color: var(--brown-dark); }
 .crop-icon { width: 36px; height: 36px; flex: 0 0 auto; object-fit: contain; image-rendering: pixelated; display: block; }
 .seed-sprite {
   width: 40px; height: 40px; display: inline-block; flex: 0 0 auto;
-    background-image: var(--asset-plants); background-size: 500% 600%; background-repeat: no-repeat;
+    background-image: var(--asset-plants); background-size: 500% 800%; background-repeat: no-repeat;
   background-position: 0% var(--row-pos, 0%); image-rendering: pixelated;
   border: 1px solid var(--line); border-radius: 5px; background-color: var(--tile-bg);
 }
@@ -313,6 +322,51 @@ h3 { margin: 0 0 12px; font-size: 16px; color: var(--brown-dark); }
   pointer-events: none;
 }
 .inv-empty-hint { margin-top: 8px; color: #3f2c1d; font-size: 12px; }
+
+/* 我的背包：弹窗左栏沿用背包槽位，右栏常驻物品详情 */
+.inventory-modal { padding: 24px; }
+.inventory-modal-card {
+  width: min(980px, 100%); height: min(680px, calc(100vh - 48px)); max-height: calc(100vh - 48px); display: flex; flex-direction: column;
+  padding: 18px 20px 20px; background: var(--paper); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.inventory-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.inventory-modal-head h3 { margin: 0; }
+.inventory-modal-body {
+  display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(250px, 0.75fr);
+  gap: 16px; align-items: stretch; min-height: 0; flex: 1; overflow: hidden;
+}
+.inventory-modal-left { min-width: 0; height: 100%; display: flex; flex-direction: column; overflow: hidden; margin: 0; }
+.inventory-modal-stats { display: block; margin: 0 0 8px; text-align: right; }
+.inventory-modal-grid { flex: 1 1 auto; min-height: 0; width: 100%; grid-template-columns: repeat(var(--inventory-cols, 11), minmax(0, 1fr)); overflow-y: auto; align-content: start; }
+.inventory-detail-panel {
+  min-width: 0; overflow: auto; padding: 14px 15px; background: var(--paper-soft);
+  border: 1px solid var(--line); border-radius: var(--radius);
+}
+.inventory-detail-panel h4 { margin: 0 0 10px; font-size: 14px; color: var(--brown-dark); }
+.inventory-detail-panel h5 { margin: 0 0 5px; font-size: 12px; color: var(--muted); }
+.inventory-detail-quality { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+.has-quality-text { text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35); }
+.inventory-detail-empty { margin: 0; color: var(--muted); font-size: 13px; }
+.inventory-detail-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; min-width: 0; }
+.inventory-detail-icon {
+  width: 72px; height: 72px; flex: 0 0 auto; display: flex; align-items: center; justify-content: center;
+  background: var(--tile-bg, #d8c39d); border: 2px solid var(--line); border-radius: 6px;
+}
+.inventory-detail-icon img { width: 64px; height: 64px; object-fit: contain; image-rendering: pixelated; display: block; }
+.inventory-detail-name { min-width: 0; font-size: 17px; font-weight: 800; color: var(--brown-dark); overflow-wrap: anywhere; }
+.inventory-detail-meta { margin: 0 0 12px; padding: 0; display: grid; gap: 2px; }
+.inventory-detail-meta > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.inventory-detail-meta dt { color: var(--muted); font-size: 12px; }
+.inventory-detail-meta dd { margin: 0; font-weight: 700; font-size: 13px; text-align: right; overflow-wrap: anywhere; }
+.inventory-detail-desc p { margin: 4px 0; color: var(--ink-soft); font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.inventory-detail-actions { margin-top: 12px; display: flex; align-items: center; gap: 8px; }
+button.mc-slot { appearance: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+button.mc-slot:hover { filter: brightness(1.08); }
+button.mc-slot:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; z-index: 2; }
+.mc-slot.is-selected { border-color: #ffe6a3; box-shadow: 0 0 0 2px #f2c14e, inset 0 0 0 2px rgba(255, 255, 255, 0.35); z-index: 1; }
+.mc-slot.has-quality { border-color: var(--quality-color); }
+.mc-slot.has-quality.is-selected { border-color: var(--quality-color); box-shadow: 0 0 0 2px #f2c14e, inset 0 0 0 1px var(--quality-color); }
 
 .claim-area h2 { margin-bottom: 4px; }
 .claim-sub { color: var(--muted); margin: 0 0 16px; }
@@ -412,6 +466,12 @@ h3 { margin: 0 0 12px; font-size: 16px; color: var(--brown-dark); }
   .mc-inventory-panel { padding: 10px 8px 12px; }
   .mc-inventory-grid { gap: 2px; padding: 3px; }
   .mc-slot-count { right: 2px; bottom: 1px; font-size: 10px; }
+  .inventory-modal { padding: 10px; }
+  .inventory-modal-card { height: calc(100vh - 20px); max-height: calc(100vh - 20px); padding: 12px; }
+  .inventory-modal-body { display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+  .inventory-modal-left { flex: 0 0 auto; height: min(52vh, 360px); min-height: 240px; overflow: hidden; }
+  .inventory-detail-panel { flex: 0 0 auto; min-height: 180px; overflow: visible; }
+  .inventory-modal-grid { gap: 2px; padding: 3px; }
   .reland-page { padding: 14px 12px 16px; }
   .reland-head h2 { font-size: 20px; }
   .reland-cost { width: 100%; align-items: flex-start; }
@@ -423,7 +483,7 @@ h3 { margin: 0 0 12px; font-size: 16px; color: var(--brown-dark); }
 
 /* ===== 土地主题石板 UI ===== */
 h1, h2, h3, .detail-title h3, .shop-card-title {
-  font-family: "SimHei", "Microsoft YaHei", sans-serif;
+  font-family: var(--font-minecraft);
   letter-spacing: 1px;
   text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.2);
 }
@@ -1023,10 +1083,14 @@ html[data-color-scheme="dark"] .visit-history-credit.is-unavailable { color: #f0
 .tech-tree-board.is-editing { cursor: crosshair; }
 .tech-tree-base {
   position: absolute; inset: 3% 6% 3% 6%; pointer-events: none; opacity: .36;
-  background-image: var(--asset-plants); background-size: 500% 600%; background-repeat: no-repeat;
+  background-image: var(--asset-plants); background-size: 500% 800%; background-repeat: no-repeat;
   image-rendering: pixelated;
 }
 .tech-tree-base.tech-tree-base-image { inset: 5% 12%; opacity: .5; background-size: contain; background-position: center; background-repeat: no-repeat; }
+.tech-tree-board.is-land-tree { width: 100%; max-width: 720px; margin-inline: auto; aspect-ratio: 720 / 1024; }
+.tech-tree-board.is-land-tree .tech-tree-base-image {
+  inset: 0; opacity: .78; background-size: cover; background-position: center; background-repeat: no-repeat;
+}
 .tech-tree-lines { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; overflow: visible; pointer-events: none; }
 .tech-tree-line { fill: none; stroke: var(--brown); stroke-width: 1.6; opacity: .75; }
 .tech-tree-arrow { fill: var(--brown); }
@@ -1146,6 +1210,8 @@ html[data-color-scheme="dark"] .tech-tree-node { box-shadow: 0 3px 7px rgba(0, 0
 .workshop-jobs { display:grid; gap:6px; margin:0 0 10px; }
 .workshop-job { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; background:var(--notice-bg,#fdf3cf); font-size:13px; }
 .workshop-job.is-ready { border-color:var(--green-dark); color:var(--green-dark); font-weight:700; }
+.workshop-ready-summary span { flex:1 1 320px; min-width:0; line-height:1.5; overflow-wrap:anywhere; }
+.workshop-ready-summary strong { color:var(--green-dark); }
 .workshop-slot { border-top:1px solid var(--line); padding-top:10px; }
 .workshop-slot-head { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:6px; }
 .workshop-slot-total { color:var(--muted); font-size:12px; }
@@ -1155,5 +1221,91 @@ html[data-color-scheme="dark"] .tech-tree-node { box-shadow: 0 3px 7px rgba(0, 0
 .workshop-input-row input[type="number"] { width:80px; flex:0 0 80px; }
 .workshop-slot-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
 .workshop-slot-hint { margin:8px 0 0; color:var(--muted); font-size:12px; line-height:1.5; }
+.workshop-batch { display:grid; gap:10px; margin:0 0 12px; padding:12px; border:1px solid var(--border); border-radius:8px; background:var(--paper-soft,#fbf4e4); }
+.workshop-batch.is-locked { opacity:.9; }
+.workshop-batch-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.workshop-batch-head h4 { margin:0; font-size:16px; color:var(--brown-dark); }
+.workshop-batch-free { margin-left:auto; color:var(--green-dark); font-size:12px; font-weight:700; }
+.workshop-batch-desc { margin:0; color:var(--ink-soft); font-size:13px; line-height:1.55; }
+.workshop-batch-mode { display:grid; gap:8px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--paper); }
+.workshop-batch-mode-head { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 10px; align-items:baseline; }
+.workshop-batch-mode-head strong { color:var(--brown-dark); font-size:14px; }
+.workshop-batch-mode-head span { color:var(--muted); font-size:12px; }
+.workshop-batch-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.workshop-batch-row select { flex:1 1 220px; min-width:0; }
+.workshop-batch-items { display:grid; gap:6px; }
+.workshop-batch-item { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:7px 9px; border:1px solid var(--border); border-radius:7px; background:var(--paper-soft,#fbf4e4); }
+.workshop-batch-item-copy { display:flex; flex:1 1 300px; flex-direction:column; gap:2px; min-width:0; font-size:12px; }
+.workshop-batch-item-copy strong { color:var(--brown-dark); font-size:13px; }
+.workshop-batch-item-copy span { color:var(--muted); line-height:1.45; overflow-wrap:anywhere; }
+.workshop-batch-stepper { display:inline-flex; align-items:center; gap:6px; }
+.workshop-batch-count { min-width:34px; text-align:center; color:var(--brown-dark); font-weight:700; }
+.workshop-batch-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.workshop-batch-toggle { display:flex; align-items:flex-start; gap:8px; padding:9px 10px; border:1px dashed var(--border); border-radius:8px; background:var(--paper); color:var(--ink-soft); font-size:12px; line-height:1.55; cursor:pointer; }
+.workshop-batch-toggle input { margin-top:3px; accent-color:var(--brown-dark); }
+.workshop-batch-toggle strong { color:var(--brown-dark); }
+.workshop-batch-continuous-active { display:grid; gap:8px; padding:10px; border:1px solid var(--green-dark); border-radius:8px; background:var(--notice-bg,#fdf3cf); }
 .workshop-foot { text-align:right; }
 @media (max-width: 700px) { .workshop-station-card { grid-template-columns: minmax(0, 1fr); } .workshop-station-art { max-width: 100%; } }
+
+/* 农贸市场 */
+.market-page { display: flex; flex-direction: column; gap: 14px; }
+.market-head { align-items: flex-start; }
+.market-head-side { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.market-publish { padding: 14px 16px; background: var(--paper); border: 1px solid var(--border); border-radius: var(--radius); }
+.market-publish-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.market-publish-head h3 { margin: 0 0 4px; }
+.market-publish-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 12px; align-items: end; margin-top: 12px; }
+.market-publish-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); min-width: 0; }
+.market-publish-form select, .market-publish-form input { width: 100%; min-width: 0; }
+.market-fee-hint { margin: 10px 0 0; font-size: 12px; line-height: 1.65; color: var(--muted); }
+.market-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.market-tabs, .market-filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.market-tabs { padding: 3px; background: var(--paper-soft); border: 1px solid var(--line); border-radius: var(--radius); }
+.market-filters input { width: min(230px, 55vw); }
+.market-filters select, .market-filters input { height: 34px; box-sizing: border-box; }
+.market-listings { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.market-listing { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; background: var(--paper); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 4px 12px rgba(75, 52, 27, 0.09); }
+.market-listing.is-ended { opacity: 0.72; }
+.market-listing-main { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.market-item-icon { width: 56px; height: 56px; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; background: var(--paper-soft); border: 2px solid var(--line); border-radius: 6px; }
+.market-item-icon img { width: 48px; height: 48px; object-fit: contain; image-rendering: pixelated; display: block; }
+.market-item-info { flex: 1; min-width: 0; }
+.market-item-info h4 { margin: 0 0 4px; font-size: 14px; color: var(--brown-dark); overflow-wrap: anywhere; }
+.market-quality { display: inline-block; margin-right: 4px; padding: 1px 5px; border: 1px solid currentColor; border-radius: 3px; font-size: 11px; font-weight: 700; }
+.market-item-sub { margin-top: 3px; font-size: 11px; color: var(--muted); }
+.market-price { flex: 0 0 auto; text-align: right; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.market-price strong { font-size: 19px; color: var(--brown-dark); }
+.market-sub { margin-top: 2px; text-align: right; font-size: 11px; color: var(--muted); }
+.market-barter-offer { display: flex; flex-direction: column; gap: 3px; font-size: 12px; text-align: right; color: var(--ink-soft); }
+.market-want { color: var(--brown-dark); font-weight: 700; }
+.market-listing-meta { display: flex; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px dashed var(--line); color: var(--muted); font-size: 12px; }
+.market-listing-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.market-buy-row { display: flex; align-items: center; gap: 6px; width: 100%; }
+.market-buy-row input { width: 86px; }
+.market-empty { grid-column: 1 / -1; padding: 26px 14px; text-align: center; color: var(--muted); }
+.market-state-panel { padding: 24px; text-align: center; }
+.market-error { color: #b33a2b; }
+.market-slogan-editor { padding: 14px 16px; background: var(--paper); border: 1px solid #e7c98e; border-radius: var(--radius); }
+.market-slogan-editor-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 14px; margin-top: 10px; align-items: stretch; }
+.market-slogan-editor-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.market-slogan-label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
+.market-slogan-editor textarea { width: 100%; min-height: 96px; box-sizing: border-box; resize: vertical; line-height: 1.6; font-family: inherit; }
+.market-slogan-editor-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.market-slogan-count { font-size: 12px; color: var(--muted); }
+.market-slogan-count.is-over { color: #b33a2b; font-weight: 700; }
+.market-slogan-preview { min-height: 96px; padding: 9px 11px; box-sizing: border-box; background: #fff7e6; border: 1px solid #e7c98e; border-radius: 6px; }
+.market-slogan-preview-label { margin-bottom: 5px; font-size: 11px; color: var(--muted); }
+.market-slogan-preview-body { font-size: 13px; line-height: 1.7; color: var(--brown-dark); overflow-wrap: anywhere; }
+.market-slogan-preview-body code, .market-slogan-rendered code { padding: 1px 4px; border-radius: 3px; background: rgba(120, 80, 30, 0.1); font-family: var(--font-minecraft); font-size: 0.92em; }
+.market-seller-col { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; }
+.market-slogan { margin-top: 4px; max-width: 100%; padding: 6px 9px; border: 1px solid #e7c98e; border-left: 4px solid #c58b2a; border-radius: 6px; background: #fff4d9; color: #5a3c18; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.market-slogan-label-inline { display: inline-block; margin-right: 6px; padding: 1px 5px; border-radius: 3px; background: #c58b2a; color: #fff; font-size: 10px; font-weight: 700; vertical-align: 1px; }
+.market-slogan-rendered strong { font-weight: 800; }
+.market-slogan-rendered del { opacity: 0.75; }
+@media (max-width: 760px) {
+  .market-listings { grid-template-columns: minmax(0, 1fr); }
+  .market-listing-main { flex-wrap: wrap; }
+  .market-price, .market-barter-offer { text-align: left; }
+  .market-slogan-editor-grid { grid-template-columns: minmax(0, 1fr); }
+}

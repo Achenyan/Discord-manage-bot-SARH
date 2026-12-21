@@ -1,6 +1,6 @@
 import { farmRead } from './request-context';
 import { getFarmCropRegistryByName } from './crop-registry';
-import { FARM_TECH_TREE_TREE_KEYS, type FarmTechTreeCropView, type FarmTechTreeCropEffects, type FarmTechTreeEffectTotals } from './tech-model';
+import { FARM_TECH_TREE_LAND_KEY, FARM_TECH_TREE_TREE_KEYS, type FarmTechTreeCropView, type FarmTechTreeCropEffects, type FarmTechTreeEffectTotals } from './tech-model';
 import { getFarmTechTreeViews } from './tech-layout';
 
 function emptyCropEffects(): FarmTechTreeCropEffects {
@@ -8,6 +8,9 @@ function emptyCropEffects(): FarmTechTreeCropEffects {
     yieldPct: 0, growthPct: 0, seedPricePct: null,
     fertilizerYieldPct: 0, fertilizerGrowthMinutes: 0, fertilizerPricePct: null,
     theftCooldownReductionMinutes: 0, stealQuotaBonus: 0, theftYieldBonusPct: 0, theftPenaltyBonusPct: 0,
+    noWaterChancePct: 0, seedRetentionChancePct: 0, mineReuseChancePct: 0, radioErrorReductionPct: 0,
+    autoWeedChancePct: 0, landHarvestBonusPct: 0, flowerbedCount: 0, extraLandSlots: 0,
+    ornamentalSeedUnlockNames: [],
   };
 }
 
@@ -29,7 +32,22 @@ export function summarizeFarmTechTreeEffects(views: FarmTechTreeCropView[], unlo
         }
         const rawValue = Number(effect?.value) || 0;
         const value = Math.max(0, rawValue);
-        if (view.cropKey === 'thief' && name.includes('偷窃冷却')) {
+        if (view.cropKey === FARM_TECH_TREE_LAND_KEY) {
+          // 土地改造树：按节点配置名称归入各玩法字段；同类覆盖值取最高，阶数由前置解锁自然保证。
+          const pct = Math.min(100, Math.abs(rawValue));
+          const seedUnlockMatch = name.match(/解锁\s*(.+?)\s*种子/);
+          if (seedUnlockMatch && value > 0) {
+            const unlockName = seedUnlockMatch[1].trim();
+            if (unlockName && !total.ornamentalSeedUnlockNames.includes(unlockName)) total.ornamentalSeedUnlockNames.push(unlockName);
+          } else if (name.includes('无需浇水')) total.noWaterChancePct = Math.max(total.noWaterChancePct, pct);
+          else if (name.includes('种子留存')) total.seedRetentionChancePct = Math.max(total.seedRetentionChancePct, pct);
+          else if (name.includes('土豆地雷') && (name.includes('重复利用') || name.includes('不消耗'))) total.mineReuseChancePct = Math.max(total.mineReuseChancePct, pct);
+          else if (name.includes('收音机') && name.includes('出错率')) total.radioErrorReductionPct = Math.max(total.radioErrorReductionPct, pct);
+          else if (name.includes('自动除草')) total.autoWeedChancePct = Math.max(total.autoWeedChancePct, pct);
+          else if (name.includes('土地收获倍率')) total.landHarvestBonusPct = Math.max(total.landHarvestBonusPct, Math.max(0, value));
+          else if (name === '花坛') total.flowerbedCount = Math.max(total.flowerbedCount, Math.min(1, Math.max(0, Math.trunc(value))));
+          else if (name.includes('可用土地')) total.extraLandSlots = Math.max(total.extraLandSlots, Math.min(4, Math.max(0, Math.trunc(value))));
+        } else if (view.cropKey === 'thief' && name.includes('偷窃冷却')) {
           total.theftCooldownReductionMinutes = Math.max(total.theftCooldownReductionMinutes, Math.max(0, -rawValue));
         } else if (view.cropKey === 'thief' && name.includes('偷菜额度')) {
           total.stealQuotaBonus = Math.max(total.stealQuotaBonus, value);
@@ -89,10 +107,15 @@ export async function attachFarmTechTreeEffectsToPlots(db: D1Database, guildId: 
 }
 
 function applyPlotEffects(plots: any[], totals: FarmTechTreeEffectTotals, cropKeyById: Map<number, string>) {
+  const landEffects = totals.byCrop[FARM_TECH_TREE_LAND_KEY];
   for (const plot of plots) {
     const eff = totals.byCrop[cropKeyById.get(Number(plot.crop_id)) || ''];
     plot.tech_tree_growth_pct = eff ? eff.growthPct : 0;
     plot.tech_tree_yield_pct = eff ? eff.yieldPct : 0;
+    plot.tech_land_harvest_bonus_pct = landEffects?.landHarvestBonusPct || 0;
+    plot.tech_land_no_water_pct = landEffects?.noWaterChancePct || 0;
+    plot.tech_land_auto_weed_pct = landEffects?.autoWeedChancePct || 0;
+    plot.tech_land_seed_retention_pct = landEffects?.seedRetentionChancePct || 0;
   }
 }
 

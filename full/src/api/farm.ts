@@ -6,4 +6,5 @@ export { handleFarmVisitGet, handleFarmVisitSave } from '../farm/admin/visit-adm
 export { handleFarmTuningGet, handleFarmTuningSave } from '../farm/admin/tuning-admin';
 export { handleFarmPropCropGet, handleFarmPropCropSave, handleFarmPropCropDelete } from '../farm/admin/prop-crop-admin';
 export { handleFarmTaxGet, handleFarmTaxSave } from '../farm/admin/tax-admin';
+export { handleFarmVatGet, handleFarmVatSave } from '../farm/admin/vat-admin';
 export { handleFarmWorkshopAdminGet, handleFarmWorkshopAdminSave, handleFarmWorkshopAdminPlayer } from '../farm/admin/workshop-admin';

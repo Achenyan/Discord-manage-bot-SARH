@@ -100,8 +100,8 @@ async function loadFarmTaxAdmin() {
       week: (tax.week || []).map((x) => ({ upto: x.upto, rate: x.rate })),
     };
     box.innerHTML = `<div class="tab-head" style="margin-top:22px"><h3 style="font-size:15px">农税</h3><button class="btn btn-ghost btn-sm" onclick="loadFarmTaxAdmin()">刷新</button></div>
-      <div class="form-hint">农税仅对粮食回收产生的资历收益生效：种子/农具购买、身份组/服饰回收奖励及其他资历来源不征税。</div>
-      <div class="form-hint">与股票积累税共用分段机制：日档按当天（UTC+8 自然日）、周档按本周（周一 00:00 起，UTC+8）累计的粮食回收资历毛收益分段。填写的数值是每档<b>累计起征值</b>：未超过第一档的部分 0%；超过一档后，仅超过该档的区间按对应税率计。每笔只对本次新增的累计区间分段计算，日/周各算一份税额，<b>取较高税额</b>执行，不叠加。</div>
+      <div class="form-hint">农税对除纯生产制品回收以外的粮食回收资历收益生效：混合回收订单整笔计农税；纯生产制品回收改由生产制品增值税征收且不再计入农税。种子/农具购买、身份组/服饰回收奖励及其他资历来源不征税，角色奖励不征税。</div>
+      <div class="form-hint">与股票积累税共用分段机制：日档按当天（UTC+8 自然日）、周档按本周（周一 00:00 起，UTC+8）累计的粮食回收资历毛收益分段（不含纯生产制品回收）。填写的数值是每档<b>累计起征值</b>：未超过第一档的部分 0%；超过一档后，仅超过该档的区间按对应税率计。每笔只对本次新增的累计区间分段计算，日/周各算一份税额，<b>取较高税额</b>执行，不叠加。</div>
       <div class="form-hint">例：周档填 1000 收 20%、2000 收 50%，则累计 0～1000 不税，1000～2000 的部分按 20%，超过 2000 的部分按 50%。分段原始税额相加后四舍五入为整数资历，并从本次回收资历中扣除后入账；历史交易不追溯。档位最多 12 档，起征值为 1～1000000000 的整数，税率为 0～100 的整数（%）；留空/无档位表示不启用。</div>
       <div style="display:flex;gap:28px;flex-wrap:wrap;margin-top:8px">
         <div style="min-width:360px">
@@ -121,6 +121,78 @@ async function loadFarmTaxAdmin() {
       </div>`;
   } catch (e) {
     box.innerHTML = '<div class="empty">农税加载失败：' + esc(e.message) + '</div>';
+  }
+}
+
+// ============ FS农场 · 内置板块：生产制品增值税（独立税档/独立累计） ============
+let farmVatDraftState = null;
+function farmVatDraft() {
+  if (!farmVatDraftState) farmVatDraftState = { day: [], week: [] };
+  return farmVatDraftState;
+}
+function farmVatRowsHtml(kind) {
+  return TaxTierEditor.rowsHtml(farmVatDraft(), kind, 'farm-vat', 'removeFarmVatTier');
+}
+function farmVatSummaryText() {
+  return TaxTierEditor.summaryText(farmVatDraft());
+}
+function readFarmVatDom() {
+  TaxTierEditor.readDom(farmVatDraft(), 'farm-vat');
+}
+function renderFarmVatRows() {
+  TaxTierEditor.renderAll(farmVatDraft(), 'farm-vat', 'removeFarmVatTier');
+}
+function addFarmVatTier(kind) {
+  TaxTierEditor.addTier(farmVatDraft(), kind, 'farm-vat', 'removeFarmVatTier');
+}
+function removeFarmVatTier(kind, index) {
+  TaxTierEditor.removeTier(farmVatDraft(), kind, index, 'farm-vat', 'removeFarmVatTier');
+}
+async function loadFarmVatAdmin() {
+  const box = document.getElementById('farm-vat-admin');
+  if (!box) return;
+  try {
+    const data = await api('/api/farm/vat');
+    const tax = data.tax || { day: [], week: [] };
+    farmVatDraftState = {
+      day: (tax.day || []).map((x) => ({ upto: x.upto, rate: x.rate })),
+      week: (tax.week || []).map((x) => ({ upto: x.upto, rate: x.rate })),
+    };
+    box.innerHTML = `<div class="tab-head" style="margin-top:22px"><h3 style="font-size:15px">生产制品增值税</h3><button class="btn btn-ghost btn-sm" onclick="loadFarmVatAdmin()">刷新</button></div>
+      <div class="form-hint">仅对“纯生产制品回收”产生的资历收益生效：回收订单整单所有正数需求行均为生产制品（指定具体最终产物）才属于纯生产制品回收；含作物/属性/展品的混合订单仍整笔计农税。纯生产制品回收不再计入农税，也不征收农税；角色奖励不征此税。</div>
+      <div class="form-hint">与股票积累税/农税共用分段机制，但日/周累计独立：仅累计本人在纯生产制品回收中获得的资历毛收益（UTC+8 自然日；周一 00:00 起为本周），不并入农税、股票税基。填写的数值是每档<b>累计起征值</b>：未超过第一档的部分 0%；超过一档后，仅超过该档的区间按对应税率计。每笔只对本次新增累计区间分段计算，日/周各算一份税额，<b>取较高税额</b>执行，不叠加。</div>
+      <div class="form-hint">例：周档填 1000 收 20%、2000 收 50%，则本周累计纯生产制品回收收益 0～1000 不税，1000～2000 的部分按 20%，超过 2000 的部分按 50%。分段原始税额相加后四舍五入为整数资历，并从本次回收资历中扣除后入账；历史交易不追溯。档位最多 12 档，起征值为 1～1000000000 的整数，税率为 0～100 的整数（%）；留空/无档位表示不启用。</div>
+      <div style="display:flex;gap:28px;flex-wrap:wrap;margin-top:8px">
+        <div style="min-width:360px">
+          <div class="form-hint" style="margin-bottom:4px">日额度</div>
+          <div id="farm-vat-day-rows">${farmVatRowsHtml('day')}</div>
+          <button class="btn btn-ghost btn-sm" style="margin-top:6px" onclick="addFarmVatTier('day')">加一档</button>
+        </div>
+        <div style="min-width:360px">
+          <div class="form-hint" style="margin-bottom:4px">周额度</div>
+          <div id="farm-vat-week-rows">${farmVatRowsHtml('week')}</div>
+          <button class="btn btn-ghost btn-sm" style="margin-top:6px" onclick="addFarmVatTier('week')">加一档</button>
+        </div>
+      </div>
+      <div class="filters" style="align-items:center;margin-top:8px">
+        <button class="btn" onclick="saveFarmVat()">保存生产制品增值税</button>
+        <span class="form-hint" id="farm-vat-summary">${esc(farmVatSummaryText())}</span>
+      </div>`;
+  } catch (e) {
+    box.innerHTML = '<div class="empty">生产制品增值税加载失败：' + esc(e.message) + '</div>';
+  }
+}
+async function saveFarmVat() {
+  readFarmVatDom();
+  const payload = TaxTierEditor.buildPayload(farmVatDraft());
+  if (payload.err) { toast(payload.err, 'err'); return; }
+  try {
+    const d = await api('/api/farm/vat', { method: 'POST', body: JSON.stringify({ day: payload.day, week: payload.week }) });
+    farmVatDraftState = null;
+    await loadFarmVatAdmin();
+    toast(d.changed ? '生产制品增值税梯度已保存' : '生产制品增值税梯度未变化', 'ok');
+  } catch (e) {
+    toast('保存失败：' + e.message, 'err');
   }
 }
 async function saveFarmTax() {

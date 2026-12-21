@@ -34,6 +34,7 @@
       <button type="button" class="nav-tab" data-view="visit" data-ui="nav.visit"></button>
       <button type="button" class="nav-tab" data-view="techtree" data-ui="nav.techTree"></button>
       <button type="button" class="nav-tab" data-view="workshop" data-ui="nav.workshop"></button>
+      <button type="button" class="nav-tab" data-view="market" data-ui="nav.market"></button>
       <button type="button" class="nav-tab" data-view="reland" data-ui="nav.reland"></button>
       <button type="button" class="nav-tab" id="settingsTabBtn" data-view="settings" hidden data-ui="nav.settings"></button>
       <button id="farmerFriendBtn" class="btn farmer-friend-entry-btn" type="button">农民之友</button>
@@ -48,7 +49,7 @@
           </div>
         </div>
         <p class="detail-line" data-ui="auth.gateHint"></p>
-        <div class="btn-row"><a id="discordLoginBtn" class="btn btn-primary" href="/api/auth/login?next=/FSfarm/" data-ui="auth.gateLogin"></a></div>
+        <div class="btn-row"><a id="gateDiscordLoginBtn" class="btn btn-primary" href="/api/auth/login?next=/FSfarm/" data-ui="auth.gateLogin"></a></div>
         <form id="testLoginForm" class="btn-row" hidden>
           <input id="testUsernameInput" type="text" name="username" minlength="2" maxlength="20" autocomplete="username" aria-label="测试用户名" placeholder="输入用户名" required />
           <button id="testLoginBtn" class="btn btn-primary" type="submit" data-ui="auth.gateLogin"></button>
@@ -59,7 +60,6 @@
         <div id="farmArea" hidden>
           <div class="farm-topline">
             <div id="weatherBar" class="weather-bar"></div>
-            <div id="farmTaxBar" class="farm-tax-bar"></div>
             <button id="refreshFarmBtn" class="btn btn-ghost" type="button" data-ui="farm.refresh"></button>
           </div>
           <div id="noticeBox" class="notice-box" hidden></div>
@@ -69,8 +69,10 @@
             <aside id="farmCareRail" class="farm-care-rail" hidden></aside>
             <div class="farm-stage-wrap">
               <div id="farmStage" class="farm-stage"></div>
+              <section id="flowerbedArea" class="flowerbed-area" hidden>
+                <div id="flowerbedStage" class="farm-stage flowerbed-stage"></div>
+              </section>
               <div class="farm-legend" data-ui="farm.legend"></div>
-              <div id="farmInventory" class="inventory-strip"></div>
               <div id="farmExhibit" class="exhibit-panel" hidden></div>
             </div>
             <aside id="farmDetail" class="detail-card"></aside>
@@ -87,6 +89,7 @@
           <div class="segmented" id="shopTabs" role="tablist">
             <button type="button" class="seg-btn is-active" data-category="SEED" data-ui="shop.tabs.SEED"></button>
             <button type="button" class="seg-btn" data-category="FARM_TOOL" data-ui="shop.tabs.FARM_TOOL"></button>
+            <button type="button" class="seg-btn" data-category="FARM_FOOD" data-ui="shop.tabs.FARM_FOOD"></button>
             <button type="button" class="seg-btn" data-category="FARM_RECYCLE" data-ui="shop.tabs.FARM_RECYCLE"></button>
           </div>
         </div>
@@ -119,6 +122,9 @@
           <div class="farm-grid">
             <div class="farm-stage-wrap">
               <div id="visitStage" class="farm-stage"></div>
+              <section id="visitFlowerbedArea" class="flowerbed-area" hidden>
+                <div id="visitFlowerbedStage" class="farm-stage flowerbed-stage"></div>
+              </section>
               <div class="farm-legend" data-ui="visit.legend"></div>
             </div>
             <aside id="visitDetail" class="detail-card"></aside>
@@ -152,6 +158,8 @@
         </div>
         <div id="workshopRoot" class="workshop-root"></div>
       </section>
+
+      <section id="view-market" class="view-section" hidden></section>
 
       <section id="view-settings" class="view-section" hidden>
         <div class="section-head">
@@ -199,6 +207,13 @@
                   <span class="field-note" data-ui="settings.boxCompostNote"></span>
                 </div>
                 <button type="button" class="setting-toggle" id="setBoxCompostSelect" data-setting-toggle="boxCompostSelect" role="switch" aria-checked="true"><span class="setting-toggle-track" aria-hidden="true"><span class="setting-toggle-knob"></span></span><span class="setting-toggle-label">已开启</span></button>
+              </div>
+              <div class="personal-setting-row">
+                <div class="personal-setting-copy">
+                  <strong data-ui="settings.gigantamaxEnabledTitle"></strong>
+                  <span class="field-note" data-ui="settings.gigantamaxEnabledNote"></span>
+                </div>
+                <button type="button" class="setting-toggle" id="setGigantamaxEnabled" data-setting-toggle="gigantamaxEnabled" role="switch" aria-checked="true"><span class="setting-toggle-track" aria-hidden="true"><span class="setting-toggle-knob"></span></span><span class="setting-toggle-label">已开启</span></button>
               </div>
               <div class="personal-setting-row">
                 <div class="personal-setting-copy">
@@ -264,6 +279,23 @@
         <button id="visitHistoryClose" class="btn btn-ghost btn-sm" type="button">关闭</button>
       </div>
       <div id="visitHistoryBody" class="visit-history-body"></div>
+    </div>
+  </div>
+
+  <div id="inventoryModal" class="modal inventory-modal" hidden>
+    <div class="inventory-modal-card" role="dialog" aria-modal="true" aria-labelledby="inventoryModalTitle">
+      <div class="inventory-modal-head">
+        <h3 id="inventoryModalTitle" data-ui="farm.inventoryModalTitle"></h3>
+        <button id="inventoryModalClose" class="btn btn-ghost btn-sm" type="button" data-ui="common.close"></button>
+      </div>
+      <div class="inventory-modal-body">
+        <section class="mc-inventory-panel inventory-modal-left">
+          <div id="inventoryModalStats" class="mc-inventory-total inventory-modal-stats"></div>
+          <div id="inventoryModalGrid" class="mc-inventory-grid inventory-modal-grid"></div>
+          <div id="inventoryModalEmpty" class="inv-empty-hint" hidden></div>
+        </section>
+        <aside id="inventoryModalDetail" class="inventory-detail-panel" aria-live="polite"></aside>
+      </div>
     </div>
   </div>
 

@@ -57,7 +57,7 @@ export async function listOwnedFertilizers(env: Env, guildId: string, userId: st
     name: String(x.name || ''),
     emoji: String(x.emoji || ''),
     growth_minutes: Math.max(0, Math.trunc(Number(x.growth_minutes) || 0)),
-    yield_pct: Math.max(0, Math.trunc(Number(x.yield_pct) || 0)),
+    yield_pct: Math.trunc(Number(x.yield_pct) || 0),
   }));
 }
 

@@ -1,6 +1,6 @@
 import { getFarmTechTreeViews } from './tech-layout';
 import { getFarmTechTreeUnlockedNodeIds } from './tech-effects';
-import type { FarmTechTreePayload } from './tech-model';
+import { FARM_TECH_TREE_LAND_BACKGROUNDS, type FarmTechTreePayload } from './tech-model';
 
 export * from './tech-model';
 export { getFarmTechTreeViews, saveFarmTechTreeCrop, type FarmTechTreeSaveResult } from './tech-layout';
@@ -14,5 +14,8 @@ export async function buildFarmTechTreePayload(db: D1Database, guildId: string, 
     getFarmTechTreeViews(db, guildId),
     getFarmTechTreeUnlockedNodeIds(db, guildId, userId),
   ]);
-  return { canEdit, trees, unlockedNodeIds };
+  const landRow = await db.prepare('SELECT land FROM farm_players WHERE guild_id = ? AND user_id = ?').bind(guildId, userId).first<{ land?: string }>().catch(() => null);
+  const rawLand = String(landRow?.land || '');
+  const viewerLandKey = rawLand === 'red_land' || rawLand === 'black_land' || rawLand === 'yellow_land' ? rawLand : 'yellow_land';
+  return { canEdit, trees, unlockedNodeIds, viewerLandKey, landBackgrounds: FARM_TECH_TREE_LAND_BACKGROUNDS };
 }

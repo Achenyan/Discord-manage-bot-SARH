@@ -7,6 +7,7 @@ import { getFarmToolKindLabel, isFarmShopItemLockedByLand, isRedLandExclusiveFar
 import { FarmCrop, getFarmCropAttributeDef } from '../crops';
 import { FarmLandDef, getFarmFertilizerGrowthMinutes } from '../foundation';
 import { WEB_ASSET_BASE, recycleIcon, seedIconForWebKey, toolIconForRow, webCropKey, webToolEffect } from './web-model';
+import { getFarmOrnamentalSeedIconPath, getFarmOrnamentalSeedLockMessage, isFarmOrnamentalCrop, isFarmOrnamentalSeedLocked } from '../ornamental';
 import { getAnyExhibitByKey } from '../../farm-exhibit';
 import { getFarmWorkshopProductDef } from '../workshop-recipes';
 import { getFarmTechTreeEffectTotals } from '../tech-effects';
@@ -33,10 +34,12 @@ export async function buildWebShopItems(env: Env, gid: string, crops: FarmCrop[]
   const techTotals = userId ? await getFarmTechTreeEffectTotals(env.DB, gid, userId) : null;
   const fertilizerPricePct = techTotals?.byCrop.fertilizer?.fertilizerPricePct ?? null;
   const fertTech = techTotals?.byCrop.fertilizer;
+  const seedUnlockNames = techTotals?.byCrop?.land_transform?.ornamentalSeedUnlockNames || [];
   const out: any[] = [];
   for (const row of rows as any[]) {
     const category = String(row.item_type || '');
     const seedCrop = category === 'SEED' ? cropMap.get(Number(row.seed_crop_id)) : undefined;
+    const seedTechLocked = category === 'SEED' && isFarmOrnamentalSeedLocked(seedCrop?.name, seedUnlockNames);
     const seedPricePct = seedCrop ? (techTotals?.byCrop[webCropKey(seedCrop)]?.seedPricePct ?? null) : null;
     const quote = quoteFarmShopPrice(row, landDef, seedPricePct, fertilizerPricePct);
     const isRecycle = category === 'FARM_RECYCLE';
@@ -60,6 +63,8 @@ export async function buildWebShopItems(env: Env, gid: string, crops: FarmCrop[]
       enabled: Number(row.enabled) === 1,
       redLandOnly: isRedLandExclusiveFarmItem(row),
       landLocked: isFarmShopItemLockedByLand(row, landDef?.key || ''),
+      techLocked: seedTechLocked,
+      techLockMessage: seedTechLocked ? getFarmOrnamentalSeedLockMessage() : '',
     };
     if (category === 'SEED') {
       const crop = cropMap.get(Number(row.seed_crop_id));
@@ -68,15 +73,15 @@ export async function buildWebShopItems(env: Env, gid: string, crops: FarmCrop[]
         ...base,
         cropId: key,
         description: `长大后：${crop ? crop.name : '未配置作物'}`,
-        icon: key ? seedIconForWebKey(key) : `${WEB_ASSET_BASE}/icons/wheat_01_seed.png`,
+        icon: isFarmOrnamentalCrop(crop) ? getFarmOrnamentalSeedIconPath(crop) : (key ? seedIconForWebKey(key) : `${WEB_ASSET_BASE}/icons/wheat_01_seed.png`),
       });
     } else if (category === 'FARM_TOOL') {
       const toolKind = normalizeFarmToolKind(row.tool_kind);
       const rawGm = Math.max(0, Math.trunc(Number(row.tool_growth_minutes) || 0));
-      const rawYp = Math.max(0, Math.trunc(Number(row.tool_yield_pct) || 0));
+      const rawYp = Math.trunc(Number(row.tool_yield_pct) || 0);
       const isFertilizer = toolKind === 'FERTILIZER';
       const gm = rawGm + (isFertilizer ? Math.max(0, Math.trunc(Number(fertTech?.fertilizerGrowthMinutes) || 0)) : 0);
-      const yp = rawYp + (isFertilizer ? Math.max(0, Math.trunc(Number(fertTech?.fertilizerYieldPct) || 0)) : 0);
+      const yp = rawYp < 0 ? rawYp : rawYp + (isFertilizer ? Math.max(0, Math.trunc(Number(fertTech?.fertilizerYieldPct) || 0)) : 0);
       const effectiveGrowthMinutes = toolKind === 'FERTILIZER' ? getFarmFertilizerGrowthMinutes(landDef, gm) : gm;
       let description = webToolEffect(toolKind, gm, yp, landDef);
       if (isRedLandExclusiveFarmItem(row)) {
@@ -95,6 +100,12 @@ export async function buildWebShopItems(env: Env, gid: string, crops: FarmCrop[]
         yieldPct: yp,
         description,
         icon: toolIconForRow(row),
+      });
+    } else if (category === 'FARM_FOOD') {
+      out.push({
+        ...base,
+        description: '可放入农场作坊工作站，效果等同于作物果实',
+        icon: String((row as any).food_icon || '') || FSFARM_DISPLAY.assets.icons.fruitFallback || `${WEB_ASSET_BASE}/icons/wheat_sheaf.png`,
       });
     } else if (category === 'FARM_RECYCLE') {
       const costRows = costMap.get(Number(row.id)) || [];

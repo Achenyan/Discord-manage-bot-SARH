@@ -72,12 +72,13 @@ export async function getFarmWorkshopSettings(db: D1Database, guildId: string): 
 }
 
 export async function listFarmWorkshopStations(db: D1Database, guildId: string): Promise<FarmWorkshopStation[]> {
-  const res = await db.prepare('SELECT station_key, name, description, icon, unlock_cost_seniority, sort_order, enabled FROM farm_workshop_workstations WHERE guild_id = ? ORDER BY sort_order ASC, station_key ASC').bind(guildId).all<any>();
+  const res = await db.prepare('SELECT station_key, name, description, icon, working_icon, unlock_cost_seniority, sort_order, enabled FROM farm_workshop_workstations WHERE guild_id = ? ORDER BY sort_order ASC, station_key ASC').bind(guildId).all<any>();
   return (res.results ?? []).map((r: any) => ({
     stationKey: String(r.station_key || ''),
     name: String(r.name || ''),
     description: String(r.description || ''),
     icon: String(r.icon || ''),
+    workingIcon: String(r.working_icon || ''),
     unlockCostSeniority: Math.max(0, Math.trunc(num(r.unlock_cost_seniority))),
     sortOrder: Math.trunc(num(r.sort_order)),
     enabled: num(r.enabled) === 1,
@@ -87,7 +88,7 @@ export async function listFarmWorkshopStations(db: D1Database, guildId: string):
 export async function listFarmWorkshopRecipes(db: D1Database, guildId: string): Promise<FarmWorkshopRecipe[]> {
   const res = await db.prepare('SELECT id, recipe_key, station_key, name, duration_minutes, ingredients_json, outputs_json, enabled, sort_order FROM farm_workshop_recipes WHERE guild_id = ? ORDER BY sort_order ASC, id ASC').bind(guildId).all<any>();
   return (res.results ?? []).map((r: any) => {
-    const normalized = normalizeFarmWorkshopInputs(safeJson(r.ingredients_json, []));
+    const normalized = normalizeFarmWorkshopInputs(safeJson(r.ingredients_json, []), { allowAttributeSlots: true });
     if (!normalized.ok) throw new Error('配方原料配置异常：' + r.recipe_key);
     const ingredients = normalized.inputs;
     const outputs = safeJson<any[]>(r.outputs_json, []).map((x) => ({ productKey: String(x?.productKey || ''), weight: Math.max(0, num(x?.weight)) })).filter((x) => x.productKey && x.weight > 0);

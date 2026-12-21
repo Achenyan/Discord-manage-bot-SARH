@@ -3,6 +3,8 @@ import { harvestCredit } from './harvest-settlement';
 /** FS农场 · 单株采收、照料、翻地沤肥与播种。 */
 import { processFarmDroughtForPlot } from './drought';
 import { getFarmPlot, getFarmPlotBuff } from './plot-repository';
+import { getFarmFoodEffect } from './food-effects';
+import { getFarmCropRegistryByName } from './crop-registry';
 import { hasFarmToolKind } from './tool-ownership';
 import { getPropById } from '../props';
 import { onFarmCropPlanted } from '../farm-background';
@@ -12,19 +14,27 @@ import { Env } from '../types';
 import { FarmCrop, getFarmCrop } from './crops';
 import { FARM_LANDS, FarmPlayer, farmD1Changes, getFarmLand, getFarmPlayer } from './foundation';
 import { getFarmGiantById, harvestFarmGiantPlot, processFarmGiantCandidates } from './giants';
-import { FARM_STAGE_LABEL, FarmPlot, getFarmCompostMultiplierText, getFarmGrowthForPlot, getFarmPlotLandForCrop, hasFarmCompostBuff, parseFarmWaterTimes } from './growth';
+import { FARM_STAGE_LABEL, FarmPlot, getFarmCompostMultiplierText, getFarmGrowthForPlot, getFarmPlotEffectiveWeedMask, getFarmPlotGrowthArgs, getFarmPlotLandForCrop, hasFarmCompostBuff } from './growth';
 import { FARM_LONG_TERM_MAX_HARVESTS, applyFarmLongTermYield, buildFarmLongTermResetStatement, getFarmLongTermHarvestCount, getFarmLongTermYieldPercent, isFarmLongTermEligiblePlot, wouldFarmLongTermHarvestEnd } from './long-term-crops';
 import { buildFarmStealTicketGrantStatement, type FarmStealTicketState } from './steal-tickets';
+import { FARM_FLOWERBED_LAND, buildFarmSeedRetentionInsert, getFarmLandTechEffects, isFarmSlotAllowed, isFlowerbedSlot, rollFarmLandChance } from './land-tech';
+import { buildFarmOrnamentalRottenGrantStatement, buildFarmOrnamentalSeedGrantStatement, getFarmCropFruitName, getFarmOrnamentalHarvestKind, getFarmRottenFlowerItemId, isFarmOrnamentalCrop, type FarmOrnamentalHarvestKind } from './ornamental';
 export interface FarmActionResult {
   ok: boolean;
   message: string;
+}
+
+export interface FarmOrnamentalHarvestReward {
+  kind: FarmOrnamentalHarvestKind;
+  name: string;
+  amount: number;
 }
 
 /**
  * 采收：只有结果期可收。
  * 数量 = 基础 × 土地倍率 × 除草倍率 × 翻地沤肥倍率；采收成功后清空地块并消耗翻地沤肥 buff。
  */
-export async function harvestFarmPlot(env: Env, guildId: string, userId: string, slot: number, opts?: { skipProcess?: boolean; owner?: FarmPlayer | null; crops?: FarmCrop[] }): Promise<{ ok: boolean; amount: number; crop: FarmCrop | null; error?: string; giant?: boolean; clearedSlots?: number[]; gold?: boolean; goldStatue?: { key: string; name: string; quantity: number } | null; gigantamax?: boolean; gigantamaxStatue?: { key: string; name: string; quantity: number } | null; prop?: { id: number; name: string; quantity: number } | null; longTerm?: { harvestsDone: number; remaining: number; exhausted: boolean; nextYieldPct: number } | null; stealTicket?: FarmStealTicketState }> {
+export async function harvestFarmPlot(env: Env, guildId: string, userId: string, slot: number, opts?: { skipProcess?: boolean; owner?: FarmPlayer | null; crops?: FarmCrop[] }): Promise<{ ok: boolean; amount: number; crop: FarmCrop | null; error?: string; giant?: boolean; clearedSlots?: number[]; gold?: boolean; goldStatue?: { key: string; name: string; quantity: number } | null; gigantamax?: boolean; gigantamaxStatue?: { key: string; name: string; quantity: number } | null; prop?: { id: number; name: string; quantity: number } | null; longTerm?: { harvestsDone: number; remaining: number; exhausted: boolean; nextYieldPct: number } | null; stealTicket?: FarmStealTicketState; seedRetained?: boolean; ornamental?: FarmOrnamentalHarvestReward }> {
   const owner = opts?.owner !== undefined ? opts.owner : await getFarmPlayer(env.DB, guildId, userId);
   if (owner?.offline_mode === 1 && Number(owner.offline_started_at) > 0) return { ok: false, amount: 0, crop: null, error: FARM_OFFLINE_BLOCK_MESSAGE };
   const land = getFarmLand(owner?.land || '') || FARM_LANDS[0];
@@ -41,6 +51,48 @@ export async function harvestFarmPlot(env: Env, guildId: string, userId: string,
   if (Number(plot.weather_destroyed) === 1) return { ok: false, amount: 0, crop: null, error: '植物已被暴雨摧毁，请点击地块清理后重新种植' };
   if (Number(plot.dry_withered) === 1) return { ok: false, amount: 0, crop, error: '植物因干涸枯死，请点击地块清理后重新种植' };
   const growth = getFarmGrowthForPlot(crop, plot, now, land);
+  if (isFarmOrnamentalCrop(crop)) {
+    const kind = getFarmOrnamentalHarvestKind(crop, growth.stageIndex);
+    if (!kind) return { ok: false, amount: 0, crop, error: `还没到采收阶段（当前${FARM_STAGE_LABEL[growth.stage]}）` };
+    const buff = await getFarmPlotBuff(env.DB, guildId, userId, slot);
+    const hasCompost = hasFarmCompostBuff(buff);
+    const bouquetPreview = plotHarvest(crop, land, plot, buff);
+    const amount = kind === 'bouquet' ? bouquetPreview : kind === 'seeds' ? bouquetPreview * 2 : 1;
+    const rewardName = kind === 'bouquet' ? getFarmCropFruitName(crop) : kind === 'seeds' ? `${crop.name}种子` : '腐烂花朵';
+    if (kind === 'rotten' && !(await getFarmRottenFlowerItemId(env.DB, guildId))) {
+      return { ok: false, amount: 0, crop, error: '腐烂花朵商品配置缺失，请稍后重试' };
+    }
+    const version = Math.max(0, Math.trunc(Number(plot.state_version) || 0));
+    const stmts: D1PreparedStatement[] = [];
+    const occupy = env.DB
+      .prepare(`DELETE FROM farm_plots WHERE id = ? AND guild_id = ? AND user_id = ? AND slot = ? AND crop_id = ? AND COALESCE(giant_id, 0) = 0 AND weather_destroyed = 0 AND dry_withered = 0 AND TRIM(COALESCE(stolen_by, '')) = '' AND COALESCE(state_version, 0) = ? RETURNING id`)
+      .bind(plot.id, guildId, userId, slot, crop.id, version);
+    stmts.push(occupy);
+    const seedRetained = rollFarmLandChance(Number(plot.tech_land_seed_retention_pct) || 0);
+    if (seedRetained) stmts.push(buildFarmSeedRetentionInsert(env.DB, guildId, userId, Number(crop.id)));
+    const ticketIndex = stmts.length;
+    stmts.push(buildFarmStealTicketGrantStatement(env.DB, guildId, userId, 1));
+    if (kind === 'bouquet') {
+      stmts.push(harvestCredit(env.DB, guildId, userId, { cropId: Number(crop.id), amount, propId: 0, propQuantity: 0 }));
+    } else if (kind === 'seeds') {
+      stmts.push(buildFarmOrnamentalSeedGrantStatement(env.DB, guildId, userId, Number(crop.id), amount));
+    } else {
+      const rottenItemId = await getFarmRottenFlowerItemId(env.DB, guildId);
+      stmts.push(buildFarmOrnamentalRottenGrantStatement(env.DB, guildId, userId, rottenItemId, amount));
+    }
+    if (hasCompost) stmts.push(env.DB.prepare('DELETE FROM farm_plot_buffs WHERE guild_id = ? AND user_id = ? AND slot = ? AND changes() = 1').bind(guildId, userId, slot));
+    let results: D1Result[];
+    try {
+      results = await env.DB.batch(stmts);
+    } catch (e) {
+      console.error('[farm] ornamental harvest batch error', e);
+      return { ok: false, amount: 0, crop, error: '采收结算失败，请稍后重试' };
+    }
+    if (farmD1Changes(results[0]) < 1) return { ok: false, amount: 0, crop, error: '这块地已经被采收过了' };
+    const ticketRow = (results[ticketIndex]?.results ?? [])[0] as { tickets?: number; harvest_progress?: number } | undefined;
+    const stealTicket = ticketRow ? { tickets: Number(ticketRow.tickets) || 0, harvestProgress: Number(ticketRow.harvest_progress) || 0 } : undefined;
+    return { ok: true, amount, crop, ...(stealTicket ? { stealTicket } : {}), ...(seedRetained ? { seedRetained: true } : {}), ornamental: { kind, name: rewardName, amount } };
+  }
   if (growth.stage !== 'fruiting') return { ok: false, amount: 0, crop, error: `还没到结果期（当前${FARM_STAGE_LABEL[growth.stage]}）` };
   const buff = await getFarmPlotBuff(env.DB, guildId, userId, slot);
   const hasCompost = hasFarmCompostBuff(buff);
@@ -60,13 +112,15 @@ export async function harvestFarmPlot(env: Env, guildId: string, userId: string,
     : env.DB
       .prepare(`DELETE FROM farm_plots WHERE id = ? AND guild_id = ? AND user_id = ? AND slot = ? AND crop_id = ? AND COALESCE(giant_id, 0) = 0 AND weather_destroyed = 0 AND dry_withered = 0 AND TRIM(COALESCE(stolen_by, '')) = '' AND ${versionCase} RETURNING id`)
       .bind(plot.id, guildId, userId, slot, crop.id, version);
-  const stmts: D1PreparedStatement[] = [
-    occupyStatement,
-    harvestCredit(env.DB,guildId,userId,{cropId:crop.id,amount,propId:mutationPropId,propQuantity:mutationQuantity}),
-  ];
+  const stmts: D1PreparedStatement[] = [occupyStatement];
+  // 省事改造Ⅱ：主人完整收获主要作物（清地/长期最后一次；变异作物不计）各独立判一次50%，原子进入种子背包。
+  const seedRetained = !mutated && !longTermReset && rollFarmLandChance(Number(plot.tech_land_seed_retention_pct) || 0);
+  if (seedRetained) stmts.push(buildFarmSeedRetentionInsert(env.DB, guildId, userId, Number(crop.id)));
   // 紧接成功 DELETE/长期重置的 changes()=1 累计：普通一次性作物1计数；长期作物每次（含第6次清地）仅0.5计数。
   // 巨大化/极巨化走 harvestFarmGiantPlot 的按清空格数路径。
-  stmts.splice(1, 0, buildFarmStealTicketGrantStatement(env.DB, guildId, userId, longTermEligible ? 0.5 : 1));
+  const ticketIndex = stmts.length;
+  stmts.push(buildFarmStealTicketGrantStatement(env.DB, guildId, userId, longTermEligible ? 0.5 : 1));
+  stmts.push(harvestCredit(env.DB,guildId,userId,{cropId:crop.id,amount,propId:mutationPropId,propQuantity:mutationQuantity}));
   if (hasCompost && !longTermReset) {
     stmts.push(env.DB.prepare('DELETE FROM farm_plot_buffs WHERE guild_id = ? AND user_id = ? AND slot = ? AND changes() = 1').bind(guildId, userId, slot));
   }
@@ -78,7 +132,7 @@ export async function harvestFarmPlot(env: Env, guildId: string, userId: string,
     return { ok: false, amount: 0, crop, error: '采收结算失败，请稍后重试' };
   }
   if (farmD1Changes(results[0]) < 1) return { ok: false, amount: 0, crop, error: '这块地已经被采收过了' };
-  const ticketRow = (results[1]?.results ?? [])[0] as { tickets?: number; harvest_progress?: number } | undefined;
+  const ticketRow = (results[ticketIndex]?.results ?? [])[0] as { tickets?: number; harvest_progress?: number } | undefined;
   const stealTicket = ticketRow ? { tickets: Number(ticketRow.tickets) || 0, harvestProgress: Number(ticketRow.harvest_progress) || 0 } : undefined;
   let prop: { id: number; name: string; quantity: number } | null = null;
   if (mutated) {
@@ -91,7 +145,7 @@ export async function harvestFarmPlot(env: Env, guildId: string, userId: string,
     exhausted: longTermExhausted,
     nextYieldPct: longTermExhausted ? 0 : getFarmLongTermYieldPercent(longTermCount + 1),
   } : null;
-  return { ok: true, amount, crop, prop, ...(longTerm ? { longTerm } : {}), ...(stealTicket ? { stealTicket } : {}) };
+  return { ok: true, amount, crop, prop, ...(longTerm ? { longTerm } : {}), ...(stealTicket ? { stealTicket } : {}), ...(seedRetained ? { seedRetained: true } : {}) };
 }
 
 /** 浇水：解除本阶段干涸；每阶段一次，结果期不可用，红土地不需要浇水 */
@@ -114,11 +168,10 @@ export async function waterFarmPlot(env: Env, guildId: string, userId: string, s
   if (Number(plot.dry_withered) === 1) return { ok: false, message: '植物因干涸枯死，请点击地块清理后重新种植' };
   const plotLand = getFarmPlotLandForCrop(plot, land);
   if (!plotLand.needsWater) return { ok: false, message: '红土地不需要浇水' };
-  const parsed = parseFarmWaterTimes(plot.water_times);
-  const waterTimes: Array<number | null> = [parsed[0] ?? null, parsed[1] ?? null, parsed[2] ?? null, parsed[3] ?? null];
+  const waterTimes = getFarmPlotGrowthArgs(plot, land).opts.waterTimes;
   const g = getFarmGrowthForPlot(crop, { ...plot, water_times: JSON.stringify(waterTimes) }, Date.now(), land);
   if (g.stageIndex >= 3) return { ok: false, message: '结果期不能再浇水了' };
-  if (waterTimes[g.stageIndex] != null) return { ok: false, message: '这个阶段已经浇过水了' };
+  if (waterTimes[g.stageIndex] != null) return { ok: false, message: '这个阶段已经浇过水或已自动免浇水了' };
   waterTimes[g.stageIndex] = Date.now();
   const upd = await env.DB
     .prepare("UPDATE farm_plots SET water_times = ?, state_version = COALESCE(state_version, 0) + 1, updated_at = datetime('now') WHERE id = ? AND guild_id = ? AND user_id = ? AND COALESCE(state_version, 0) = ?")
@@ -151,15 +204,32 @@ export async function weedFarmPlot(env: Env, guildId: string, userId: string, sl
   if (Number(plot.dry_withered) === 1) return { ok: false, message: '植物因干涸枯死，请点击地块清理后重新种植' };
   const g = getFarmGrowthForPlot(crop, plot, Date.now(), land);
   if (g.stageIndex >= 3) return { ok: false, message: '结果期不能再除草了' };
-  const mask = Math.max(0, Math.trunc(Number(plot.weed_mask) || 0));
+  const mask = getFarmPlotEffectiveWeedMask(plot, plot.weed_mask);
   const bit = 1 << g.stageIndex;
-  if (mask & bit) return { ok: false, message: '这个阶段已经除过草了' };
-  const upd = await env.DB
-    .prepare("UPDATE farm_plots SET weed_mask = weed_mask | ?, state_version = COALESCE(state_version, 0) + 1, updated_at = datetime('now') WHERE id = ? AND guild_id = ? AND user_id = ? AND COALESCE(state_version, 0) = ?")
-    .bind(bit, plot.id, guildId, userId, Math.max(0, Math.trunc(Number(plot.state_version) || 0)))
-    .run();
-  if (farmD1Changes(upd) < 1) return { ok: false, message: '这块地的状态已经变化，请刷新后重试' };
-  return { ok: true, message: `已除草，最终产量 +${weedBonusPct}%` };
+  if (mask & bit) return { ok: false, message: '这个阶段已经除过草或已自动除草了' };
+  const activeFood = await getFarmFoodEffect(env.DB, guildId, userId).catch(() => null);
+  const weedFood = activeFood?.def.kind === 'weed' ? activeFood : null;
+  const foodMult = weedFood ? weedFood.multiplier : 1;
+  const statements: D1PreparedStatement[] = [
+    env.DB
+      .prepare("UPDATE farm_plots SET weed_mask = weed_mask | ?, food_yield_mult = COALESCE(food_yield_mult, 1) * ?, state_version = COALESCE(state_version, 0) + 1, updated_at = datetime('now') WHERE id = ? AND guild_id = ? AND user_id = ? AND COALESCE(state_version, 0) = ?")
+      .bind(bit, foodMult, plot.id, guildId, userId, Math.max(0, Math.trunc(Number(plot.state_version) || 0))),
+  ];
+  if (weedFood) {
+    statements.push(env.DB.prepare("UPDATE farm_food_effects SET remaining = MAX(0, remaining - 1), updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND effect_type = ? AND remaining > 0 AND changes() = 1 RETURNING remaining")
+      .bind(guildId, userId, weedFood.effectType));
+  }
+  let results: D1Result[];
+  try {
+    results = await env.DB.batch(statements);
+  } catch (e) {
+    console.error('[farm] weed atomic error', e);
+    return { ok: false, message: '除草失败，请稍后重试' };
+  }
+  if (farmD1Changes(results[0]) < 1) return { ok: false, message: '这块地的状态已经变化，请刷新后重试' };
+  const foodRow = weedFood ? ((results[1]?.results ?? [])[0] as { remaining?: number } | undefined) : undefined;
+  const foodRemaining = Number(foodRow?.remaining ?? 0);
+  return { ok: true, message: `已除草，最终产量 +${weedBonusPct}%${weedFood ? `；蛋炒饭效果使本次最终产量×${weedFood.multiplier}（剩余 ${foodRemaining} 次）` : ''}` };
 }
 
 /** 铲除植物：清空地块；翻地沤肥的 buff 不消失（按规则保留到下一棵作物被采收） */
@@ -229,11 +299,7 @@ export async function compostFarmPlot(env: Env, guildId: string, userId: string,
       return { ok: false, message: '这株巨大化作物的状态已经变化，请刷新后重试' };
     }
     const slots = group.map((p) => Number(p.slot));
-    const buffRes = await env.DB
-      .prepare(`SELECT slot FROM farm_plot_buffs WHERE guild_id = ? AND user_id = ? AND compost = 1 AND slot IN (${slots.map(() => '?').join(',')})`)
-      .bind(guildId, userId, ...slots)
-      .all<{ slot: number }>();
-    if ((buffRes.results ?? []).length) return { ok: false, message: '翻地沤肥生效中，必须采收下一棵作物后才能再次使用' };
+    // 普通巨大化四格允许在已有沤肥增益的土地上再次翻地沤肥：清组后四格统一覆盖为本次的双倍基础档增益。
     const bonusPct = Math.min(1000000, Math.max(0, Math.trunc(Number(baseCompostBonusPct) || 0)) * 2);
     const ids = group.map((p) => Number(p.id));
     const matchClause = group.map(() => '(q.id = ? AND COALESCE(q.state_version, 0) = ? AND q.crop_id = ? AND COALESCE(q.giant_id, 0) = ? AND q.weather_destroyed = 0 AND q.dry_withered = 0 AND TRIM(COALESCE(q.stolen_by, \'\')) = \'\')').join(' OR ');
@@ -326,19 +392,32 @@ export async function consumeFarmSeed(db: D1Database, guildId: string, userId: s
  */
 export async function plantFarmCropWithSeed(env: Env, guildId: string, userId: string, slot: number, cropId: number): Promise<{ ok: boolean; error?: string }> {
   if (await isFarmerOffline(env.DB, guildId, userId)) return { ok: false, error: FARM_OFFLINE_BLOCK_MESSAGE };
-  const [owner, cfg] = await Promise.all([getFarmPlayer(env.DB, guildId, userId), getFarmGameConfig(env.DB, guildId)]);
-  const land = applyFarmLandTuning(getFarmLand(owner?.land || '') || FARM_LANDS[0], cfg);
+  const [owner, cfg, landTech, crop] = await Promise.all([getFarmPlayer(env.DB, guildId, userId), getFarmGameConfig(env.DB, guildId), getFarmLandTechEffects(env.DB, guildId, userId), getFarmCrop(env.DB, guildId, cropId)]);
+  if (!crop) return { ok: false, error: '作物不存在' };
+  if (isFarmOrnamentalCrop(crop) && !isFlowerbedSlot(slot)) return { ok: false, error: '观赏作物只能种植在花坛土地上' };
+  if (!isFarmSlotAllowed(slot, landTech)) return { ok: false, error: isFlowerbedSlot(slot) ? '尚未解锁花坛，或花坛地块无效' : '该地块尚未解锁（需要土地改造·土地扩展）' };
+  const mainLand = applyFarmLandTuning(getFarmLand(owner?.land || '') || FARM_LANDS[0], cfg);
+  const land = isFlowerbedSlot(slot) ? FARM_FLOWERBED_LAND : mainLand;
   const landSnapshot = makeFarmPlotLandSnapshot(land, cfg.weedBonusPct, cfg.dryGrowthRatePct);
+  const activeFood = await getFarmFoodEffect(env.DB, guildId, userId).catch(() => null);
+  const cropKey = getFarmCropRegistryByName(crop.name)?.key || '';
+  const plantFood = activeFood?.def.kind === 'plant' && activeFood.def.cropKey === cropKey ? activeFood : null;
+  const foodMult = plantFood ? plantFood.multiplier : 1;
+  const statements: D1PreparedStatement[] = [
+    env.DB
+      .prepare("INSERT INTO farm_plots (guild_id, user_id, slot, crop_id, planted_at, updated_at, land_snapshot, food_yield_mult) SELECT ?, ?, ?, ?, datetime('now'), datetime('now'), ?, ? FROM farm_seeds WHERE guild_id = ? AND user_id = ? AND crop_id = ? AND quantity > 0 ON CONFLICT(guild_id, user_id, slot) DO NOTHING")
+      .bind(guildId, userId, slot, cropId, landSnapshot, foodMult, guildId, userId, cropId),
+    env.DB
+      .prepare("UPDATE farm_seeds SET quantity = quantity - 1, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND crop_id = ? AND quantity > 0 AND changes() = 1")
+      .bind(guildId, userId, cropId),
+  ];
+  if (plantFood) {
+    statements.push(env.DB.prepare("UPDATE farm_food_effects SET remaining = MAX(0, remaining - 1), updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND effect_type = ? AND remaining > 0 AND changes() = 1")
+      .bind(guildId, userId, plantFood.effectType));
+  }
   let results: D1Result[];
   try {
-    results = await env.DB.batch([
-      env.DB
-        .prepare("INSERT INTO farm_plots (guild_id, user_id, slot, crop_id, planted_at, updated_at, land_snapshot) SELECT ?, ?, ?, ?, datetime('now'), datetime('now'), ? FROM farm_seeds WHERE guild_id = ? AND user_id = ? AND crop_id = ? AND quantity > 0 ON CONFLICT(guild_id, user_id, slot) DO NOTHING")
-        .bind(guildId, userId, slot, cropId, landSnapshot, guildId, userId, cropId),
-      env.DB
-        .prepare("UPDATE farm_seeds SET quantity = quantity - 1, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND crop_id = ? AND quantity > 0 AND changes() = 1")
-        .bind(guildId, userId, cropId),
-    ]);
+    results = await env.DB.batch(statements);
   } catch (e) {
     console.error('[farm] single plant atomic error', e);
     return { ok: false, error: '播种失败，请稍后重试' };

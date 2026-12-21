@@ -15,6 +15,8 @@ import { settleDrought } from './drought';
 import { getGigantamaxRecipeCutoff } from './gigantamax-recipe';
 import { FarmPropCropConfig, getFarmCurrentWeatherKey, getFarmPropCropConfigMap, processFarmPropFruitingMutations, rollFarmPropMutation } from './prop-mutations';
 import { FARM_GIANT_MULTIPLIER, FARM_GIANT_BLOCKS, getFarmGiantProbability } from './giant-repository';
+import { getFarmUserPreferences } from './user-preferences';
+import { isFarmOrnamentalCrop } from './ornamental';
 
 /**
  * 检测并处理巨大化：
@@ -115,8 +117,11 @@ export async function processFarmGiantCandidates(
     }
     return giantRollCache.get(blockKey) || null;
   };
+  // 个人设置：仅本人“启用作物极巨化”开启时才进入极巨化配方判定（默认开启）。
+  const gmaxPref = await getFarmUserPreferences(env.DB, guildId, userId).catch(() => null);
+  const gmaxEnabledByUser = gmaxPref?.gigantamaxEnabled !== false;
   // 极巨化九宫格：先于普通2×2判定。合格候选在定型前不参与普通/金巨大化概率抽取。
-  for (const gblock of FARM_GIGANTAMAX_BLOCKS) {
+  if (gmaxEnabledByUser) for (const gblock of FARM_GIGANTAMAX_BLOCKS) {
     const ggroup = gblock.slots.map((s) => plotMap.get(s));
     if (ggroup.some((p) => !p)) continue;
     const group = ggroup as FarmPlot[];
@@ -124,7 +129,7 @@ export async function processFarmGiantCandidates(
     const cropId = Number(group[0].crop_id);
     if (!group.every((p) => Number(p.crop_id) === cropId)) continue;
     const crop = cropMap.get(cropId);
-    if (!crop || !getGigantamaxDefByCropName(crop.name)) continue;
+    if (!crop || isFarmOrnamentalCrop(crop) || !getGigantamaxDefByCropName(crop.name)) continue;
     const gbuffs = await Promise.all(group.map((p) => getBuffFor(Number(p.slot))));
     if (!gbuffs.every((b) => isGoldenFarmCompost(b))) continue;
     const ids = group.map((p) => Number(p.id));
@@ -208,7 +213,7 @@ export async function processFarmGiantCandidates(
     const cropId = Number(group[0].crop_id);
     if (!group.every((p) => Number(p.crop_id) === cropId)) continue;
     const crop = cropMap.get(cropId);
-    if (!crop) continue;
+    if (!crop || isFarmOrnamentalCrop(crop)) continue;
     const gs = group.map((p) => getGrowthFor(p, crop));
     const fruitingIdx: number[] = [];
     for (let i = 0; i < gs.length; i++) if (gs[i].stageIndex >= 3) fruitingIdx.push(i);

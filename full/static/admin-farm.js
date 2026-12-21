@@ -28,6 +28,7 @@ async function renderFarmTab(content) {
       <div id="farm-tuning-admin"><div class="empty">加载中…</div></div>
       <div id="farm-weather-admin"><div class="empty">加载中…</div></div>
       <div id="farm-tax-admin"><div class="empty">加载中…</div></div>
+      <div id="farm-vat-admin"><div class="empty">加载中…</div></div>
       <div id="farm-giant-admin"><div class="empty">加载中…</div></div>
       <div id="farm-prop-crop-admin"><div class="empty">加载中…</div></div>
       <div id="farm-visit-admin"><div class="empty">加载中…</div></div>
@@ -58,6 +59,7 @@ async function renderFarmTab(content) {
     loadFarmWeatherAdmin();
     loadFarmTuningAdmin();
     loadFarmTaxAdmin();
+    loadFarmVatAdmin();
     loadFarmGiantAdmin();
     loadFarmPropCropAdmin();
     loadFarmVisitAdmin();

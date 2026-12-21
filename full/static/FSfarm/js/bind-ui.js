@@ -1,8 +1,9 @@
 /** FS农场网页 · DOM 事件绑定与按钮/弹窗流程接线。 */
 import { t } from './display.js';
 import { bindBatchMarquee } from './batch-marquee.js';
+import { bindMarket } from './market.js';
 import { beginBatchSelect, cancelBatchSelect, submitBatchSelect, toggleBatchSlot } from './batch-select.js';
-import { chooseCareOption, claimLand, confirmReland, exhibitRequest, runCareAction, runFarmAction, toggleOfflineMode } from './farm-actions.js';
+import { chooseCareOption, claimLand, confirmReland, eatInventoryFood, exhibitRequest, runCareAction, runFarmAction, toggleOfflineMode } from './farm-actions.js';
 import { askConfirm, closeModal, inputWrapVisible, modalCurrentValue, toast } from './feedback.js';
 import { bindFarmerFriend } from './farmer-friend.js';
 import { renderFarm } from './render-farm.js';
@@ -11,6 +12,7 @@ import { renderShop } from './render-shop.js';
 import { applyVisitTargetColor, renderVisit } from './render-visit.js';
 import { forceWeather, saveConfig, toggleUserPreference } from './settings-actions.js';
 import { handleShopAction } from './shop-actions.js';
+import { closeInventoryModal, openInventoryModal, renderInventoryModal, selectInventoryItem } from './inventory-modal.js';
 import { state } from './state.js';
 import { loadFarm, refreshBootstrapAndFarm } from './sync.js';
 import { bindTestLogin } from './test-account.js';
@@ -31,6 +33,7 @@ export function bindUI() {
   bindTestLogin();
   bindFarmerFriend();
   bindVisitHistory();
+  bindMarket();
   bindBatchMarquee();
   $('#view-techtree')?.addEventListener('click', (e) => { void handleTechTreeClick(e, refreshBootstrapAndFarm); });
   $('#view-techtree')?.addEventListener('input', handleTechTreeFieldInput);
@@ -43,14 +46,18 @@ export function bindUI() {
     const target = e.target;
     if (target && target.classList && target.classList.contains('tech-tree-icon-picker')) state.techTreeIconPickerOpen = !!target.open;
   }, true);
-  window.addEventListener('resize', () => { if (state.view === 'techtree') drawTechTreeLines(); });
+  window.addEventListener('resize', () => {
+    if (state.view === 'techtree') drawTechTreeLines();
+    if (state.inventoryModalOpen) renderInventoryModal();
+  });
   $('#view-workshop')?.addEventListener('click', (e) => { void handleWorkshopClick(e); });
   $('#view-workshop')?.addEventListener('input', handleWorkshopInput);
   $('#view-workshop')?.addEventListener('change', handleWorkshopInput);
   $$('#mainTabs .nav-tab').forEach((btn) => btn.addEventListener('click', () => {
-    state.batchSelect = null;
-    state.view = btn.dataset.view;
-    if (state.view === 'reland') {
+  state.batchSelect = null;
+  state.view = btn.dataset.view;
+  if (state.view === 'market') state.market = null;
+  if (state.view === 'reland') {
       state.relandPreviewKey = state.farm?.player?.land || '';
       state.relandMessage = '';
     }
@@ -69,8 +76,10 @@ export function bindUI() {
   offlineToggleBtn.addEventListener('focus', refreshOfflineTitle);
   $('#farmCareRail').addEventListener('click', async (e) => {
     const btn = e.target.closest('button[data-care-action]');
-    if (!btn || state.busy) return;
+    if (!btn) return;
     const action = btn.dataset.careAction;
+    if (action === 'open_inventory') { openInventoryModal(); return; }
+    if (state.busy) return;
     // 一键浇水 / 一键除草保持原行为：直接对所有可生效地块执行
     if (action === 'water_all' || action === 'weed_all') { runCareAction(action); return; }
     // 选格模式下再次点击同一个一键按钮 = 第二次确认，只提交已选绿格
@@ -130,15 +139,18 @@ export function bindUI() {
     const btn = e.target.closest('button[data-land]');
     if (btn) claimLand(btn.dataset.land);
   });
-  $('#farmStage').addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-slot]');
-    if (!btn) return;
-    const slot = Number(btn.dataset.slot);
-    // 选格模式：点击亮起格变绿，再点绿格取消；不改变普通详情选中格
-    if (state.batchSelect) { toggleBatchSlot(slot); return; }
-    state.selectedSlot = slot;
-    renderFarm();
-  });
+  // 主土地与花坛是两个独立舞台，点击地块都要进入同一套详情/一键选格逻辑。
+  for (const stageSelector of ['#farmStage', '#flowerbedStage']) {
+    $(stageSelector)?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-slot]');
+      if (!btn) return;
+      const slot = Number(btn.dataset.slot);
+      // 选格模式：点击亮起格变绿，再点绿格取消；不改变普通详情选中格
+      if (state.batchSelect) { toggleBatchSlot(slot); return; }
+      state.selectedSlot = slot;
+      renderFarm();
+    });
+  }
   $('#farmDetail').addEventListener('click', async (e) => {
     const btn = e.target.closest('button[data-action]');
     if (!btn || state.selectedSlot == null) return;
@@ -180,6 +192,16 @@ export function bindUI() {
       });
       const ok = await askConfirm(t('farm.detail.mutationHerbicideConfirmTitle'), text, t('common.confirm'));
       if (!ok) return;
+    } else if (action === 'mutation_koujiao') {
+      const selectedPlot = (state.farm?.plots || []).find((p) => p && Number(p.slot) === Number(state.selectedSlot));
+      const destination = selectedPlot?.isGiant ? '普通巨大化' : '该作物';
+      const text = t('farm.detail.mutationKoujiaoConfirmText', {
+        destination,
+        prop: selectedPlot?.mutationKoujiaoPropName || '变异道具',
+        qty: selectedPlot?.mutationKoujiaoQuantity || 0,
+      });
+      const ok = await askConfirm(t('farm.detail.mutationKoujiaoConfirmTitle'), text, t('common.confirm'));
+      if (!ok) return;
     }
     const explicitTier = btn.dataset.tier === 'gold' || btn.dataset.tier === 'normal' ? btn.dataset.tier : undefined;
     await runFarmAction(state.selectedSlot, action, { cropId: btn.dataset.crop, itemId: btn.dataset.item, tier: explicitTier });
@@ -205,12 +227,14 @@ export function bindUI() {
   $('#visitUseSuperSteal')?.addEventListener('change', (e) => { if (e.target.checked) { const ticketUse = $('#visitUseTicket'); if (ticketUse) ticketUse.checked = false; } });
   $('#startVisitBtn').addEventListener('click', startVisit);
   $('#leaveVisitBtn').addEventListener('click', leaveVisit);
-  $('#visitStage').addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-slot]');
-    if (!btn) return;
-    state.visitSelectedSlot = Number(btn.dataset.slot);
-    renderVisit();
-  });
+  for (const stageSelector of ['#visitStage', '#visitFlowerbedStage']) {
+    $(stageSelector)?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-slot]');
+      if (!btn) return;
+      state.visitSelectedSlot = Number(btn.dataset.slot);
+      renderVisit();
+    });
+  }
   $('#visitDetail').addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-vaction]');
     if (!btn || state.visitSelectedSlot == null) return;
@@ -227,8 +251,17 @@ export function bindUI() {
   });
   $('#modalCancelBtn').addEventListener('click', () => closeModal(null));
   $('#modalBackdrop').addEventListener('click', (e) => { if (e.target.id === 'modalBackdrop') closeModal(null); });
+  $('#inventoryModalClose')?.addEventListener('click', closeInventoryModal);
+  $('#inventoryModal')?.addEventListener('click', async (e) => {
+    if (e.target?.id === 'inventoryModal') { closeInventoryModal(); return; }
+    const eat = e.target?.closest?.('button[data-eat-inventory-item]');
+    if (eat) { await eatInventoryFood(eat.dataset.eatInventoryItem, eat.dataset.eatInventoryQuality || 'normal'); return; }
+    const slot = e.target?.closest?.('button[data-inventory-key]');
+    if (slot) selectInventoryItem(slot.dataset.inventoryKey);
+  });
   document.addEventListener('keydown', (e) => {
     if (!$('#modalBackdrop').hidden) return;
+    if (e.key === 'Escape' && state.inventoryModalOpen) { closeInventoryModal(); return; }
     if (e.key === 'Escape' && state.batchSelect) { cancelBatchSelect(); return; }
   });
   document.addEventListener('keydown', (e) => {

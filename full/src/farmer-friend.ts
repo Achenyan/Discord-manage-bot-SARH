@@ -4,7 +4,7 @@ import { isTestMode } from './auth';
 import { getFarmWeatherConfig, getFarmGiantProbability, FARM_WEATHERS } from './farm';
 import { getEffectiveFarmVisitCooldownMinutes } from './farm/visit-effective-config';
 import { FARM_VISIT_GIANT_STEAL_COST, FARM_VISIT_HELP_INTERACTIONS, FARM_VISIT_STEAL_INTERACTIONS, FARM_VISIT_SUPER_STEAL_INTERACTIONS, FARM_VISIT_SUPER_STEAL_TICKET_COST } from './farm/visit-core';
-import { FARM_WORKSHOP_MAX_INPUT_ITEMS, ensureFarmWorkshopDefaults, getFarmWorkshopSettings, listFarmWorkshopStations } from './farm/workshop';
+import { FARM_WORKSHOP_MAX_INPUT_ITEMS, FARM_WORKSHOP_BATCH_BREW_UNLOCK_COST, ensureFarmWorkshopDefaults, getFarmWorkshopSettings, listFarmWorkshopStations } from './farm/workshop';
 import { FARM_VISIT_HISTORY_DAYS } from './farm/visit-history';
 import { getFarmGameConfig, DEFAULT_FARM_GAME_CONFIG, type FarmGameConfig } from './farm-config';
 import { FARM_CROP_NAMES } from './farm/crop-registry';
@@ -103,6 +103,8 @@ function cropPageText(): string {
     '· 番茄<:tomato_stack:1582618186090684466>：水果/蔬菜作物，最基础的双属性/长期作物，你说得对，但是它真的很好吃',
     '· 葡萄<:grape_05_fruiting:1583211796372783255>：水果作物，可酿酒的水果作物，不是所有葡萄酒都叫拉菲',
     '· 柠檬<:lemon_05_fruiting:1583211880737017976>：水果作物，高收成的水果作物，熟柠檬不酸，柠檬熟了吗？',
+    '· 南瓜<:pumpkin_fruit:1584219353564451039>：蔬菜作物，高收成的蔬菜作物，道具化后坚硬的外壳能庇护里面的人不受到伤害',
+    '· 旱稻：主粮作物，生长周期20/20/20分钟，基础产量5，旱稻种子红土地购买半价',
     '',
     '更多作物请期待后续更新',
   ].join('\n');
@@ -188,7 +190,7 @@ function specialPageText(cfg: FarmGameConfig, ordinaryPct: number): string {
     '· 多余的金巨大化或极巨化作物雕像可在供销社的粮食回收中作为「展品」回收；电视机不参与回收，具体奖励以在售回收商品为准。',
     '',
     '**生产制品回收**',
-    '· 所有通过农场作坊制作并领取的产物都会带「生产制品」标签，无论最终放在 `/我的道具` 道具背包还是作坊专用库存（现有4种：洗脚用红酒、满山红葡萄酒、1944+82年拉菲、不可描述的食物）。尚未领取的已完成任务不算，领取入库存后才可回收。',
+    '· 所有通过农场作坊制作并领取的产物都会带「生产制品」标签，无论最终放在 `/我的道具` 道具背包还是作坊专用库存；具体产物与领取去向以作坊面板显示为准。尚未领取的已完成任务不算，领取入库存后才可回收。',
     '· 供销社粮食回收可像指定作物一样逐项选择具体生产制品及数量；不同最终产物不能互相替代，例如要求洗脚用红酒时不可用拉菲抵数。同一产物若同时存在于两类库存，先扣道具背包、不足再扣作坊专用库存。',
     '',
     '**道具化果实**',
@@ -223,7 +225,7 @@ async function techTreePageText(env: Env, guildId: string): Promise<string> {
     : `本服当前：普通无券拜访${cooldownMinutes}分钟；普通用1张偷菜券/超级偷窃在入门Ⅰ后${normalTicketCooldown}分钟、进阶覆盖后${advancedTicketCooldown}分钟。`;
   const cropTrees: Array<[string, string]> = [
     ['小麦', '小麦'], ['西瓜', '西瓜'], ['番茄', '番茄'],
-    ['大白菜', '大白菜'], ['葡萄', '葡萄'], ['柠檬', '柠檬'],
+    ['大白菜', '大白菜'], ['葡萄', '葡萄'], ['柠檬', '柠檬'], ['南瓜', '南瓜'], ['旱稻', '旱稻'],
   ];
   const lines: string[] = [
     '**科技树机制**',
@@ -234,6 +236,7 @@ async function techTreePageText(env: Env, guildId: string): Promise<string> {
     '· 数值规则：产量提升与除草、肥料等产量加成按加算处理；生长速度=原速度倍率×(1+科技合计%/100)。种子与肥料价格按“原价应付百分比”计算，土地折扣先计算，再与科技价格百分比相乘（资历和鸡屎价都适用）。',
     '',
     '**各科技树大概效果**',
+    '· 土地改造科技树：排在科技树第一棵的独立竖版树，以查看者当前所选土地的竖版地图为底图（黄土地/红土地/黑土地，未认领默认黄土地）；初始无节点，节点、消耗与效果说明由所有者编辑模式配置。',
     ...cropTrees.map(([name]) => `· ${name}科技树：降低${name}种子价、提高${name}产量和生长速度；逐步解锁种子批发渠道（×80%）、产量/生长指南Ⅰ（各+10%）、Ⅱ（各+30%）和种植指南王之篇（各+50%并让种子价取×50%）。全部解锁后，${name}种子价×50%，产量与生长速度各累计+90%。`),
     '· 肥料科技树：所有肥料价格×90%；肥料肥力最高+30个百分点、肥料加速最高+20分钟；同类效果只取已解锁的最高值，不累加。',
     `· 小偷科技树：四个入门节点无前置，进阶需要四个入门全部解锁；同类效果由进阶覆盖入门，不叠加。冷却：只降低普通用1张偷菜券/超级偷窃拜访产生的全局冷却，入门Ⅰ-15分钟、进阶覆盖-30分钟，最低0；普通无券拜访不变（首次成功互动产生基础冷却）。冷却由上次成功互动的那次拜访类型确定，之后新发起其他非复仇拜访仍等待该次已产生的冷却；复仇不检查也不产生普通冷却。${cooldownCurrent}`,
@@ -273,7 +276,7 @@ async function workshopPageText(env: Env, guildId: string): Promise<string> {
   return [
     '**农场作坊**',
     '· 入口：网页版农场主界面「农场作坊」页，在「科技树」同级页；工作站一行一个展示。',
-    '· 每个工作站独立解锁，每名玩家永久有效一次。解锁后可投入作物果实开始加工；加工产物进入专用作坊库存，不进入普通农场仓库。',
+    '· 每个工作站独立解锁，每名玩家永久有效一次。解锁后可投入作物果实开始加工；领取时已注册为道具的产物进入 `/我的道具` 道具背包，其余产物进入作坊专用库存，以领取提示为准。',
     '',
     '**解锁与投入**',
     `· 当前工作站：${stationName}，需要消耗 ${stationUnlockCost} 资历解锁。`,
@@ -287,6 +290,11 @@ async function workshopPageText(env: Env, guildId: string): Promise<string> {
     '· 加工完成后需要手动领取产物；无论是否已经领取，倒计时结束后该雇工都恢复空闲，可以接下一个加工。',
     '· 加工进行中可以取消，但已投入的原料不会退还，请谨慎操作。',
     `· 未命中/保底加工的当前耗时：${formatDurationMinutes(fallbackMinutes)}；命中配方后的加工耗时以发现配方后的页面说明为准。`,
+    '',
+    '**一键酿酒**',
+    `· 需先解锁${stationName}，再花 ${FARM_WORKSHOP_BATCH_BREW_UNLOCK_COST} 资历一次性永久解锁（每玩家独立、不重复扣）；解锁后使用不再收资历，但仍消耗作物原料与雇工。网页版与 Discord 作坊面板均可使用。`,
+    '· 只可选择已发现的启用配方。单一配方模式会自动对当前全部空闲雇工各派 1 次；自定义方案可混合多种已发现配方，任务总数至少 1 份、最多等于当前空闲人数，允许少于空闲人数。',
+    '· 整套方案所需原料不足时整单拒绝，不派出任何任务、不扣任何原料、不占用雇工；原料足够时全部任务与全部扣料原子执行。每个任务独立按对应配方耗时、随机产物、独立领取或取消。',
   ].join('\n');
 }
 

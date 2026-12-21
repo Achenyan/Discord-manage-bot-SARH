@@ -1,5 +1,6 @@
 import { commitRequired } from '../settlement';
 import { FARM_CROP_REGISTRY, getFarmCropRegistryByName } from './crop-registry';
+import { getFarmOrnamentalCropNameByStem, getFarmOrnamentalFruitNameByStem, getFarmOrnamentalStem } from './ornamental';
 import { FARM_TECH_TREE_TREE_KEYS, type FarmTechTreeEffectTotals } from './tech-model';
 import { getFarmTechTreeViews } from './tech-layout';
 import { summarizeFarmTechTreeEffects, getFarmTechTreeUnlockedNodeIds } from './tech-effects';
@@ -41,7 +42,7 @@ export async function unlockFarmTechTreeNode(db: D1Database, guildId: string, us
   const cropRowsRes = await db.prepare('SELECT id, name FROM farm_crops WHERE guild_id = ?').bind(guildId).all<{ id?: number; name?: string }>();
   const cropIdByKey = new Map<string, number>();
   for (const row of cropRowsRes.results ?? []) {
-    const key = getFarmCropRegistryByName(row.name)?.key || '';
+    const key = getFarmCropRegistryByName(row.name)?.key || getFarmOrnamentalStem({ name: row.name });
     if (key && row.id != null) cropIdByKey.set(key, Number(row.id));
   }
 
@@ -59,8 +60,9 @@ export async function unlockFarmTechTreeNode(db: D1Database, guildId: string, us
     if (short.length) {
       const names = short.map(([cid, qty]) => {
         const foundKey = Array.from(cropIdByKey.entries()).find(([, id]) => id === cid)?.[0] || '';
-        const name = FARM_CROP_REGISTRY.find((c) => c.key === foundKey)?.name || String(cid);
-        return `${name}果实 ${have.get(cid) || 0}/${qty}`;
+        const name = FARM_CROP_REGISTRY.find((c) => c.key === foundKey)?.name;
+        const label = name ? `${name}果实` : (getFarmOrnamentalFruitNameByStem(foundKey) || getFarmOrnamentalCropNameByStem(foundKey) || String(cid));
+        return `${label} ${have.get(cid) || 0}/${qty}`;
       });
       return { ok: false, error: `消耗品不足：${names.join('、')}` };
     }

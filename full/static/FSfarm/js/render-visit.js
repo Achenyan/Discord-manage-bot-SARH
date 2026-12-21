@@ -121,7 +121,23 @@ export function renderVisit() {
     <span class="muted">${esc(t('visit.summaryNote'))}</span>
     <span class="muted">${esc(t('visit.remainingInline', { help, maxHelp, steal, maxSteal }))}</span>
     ${v.host?.player?.offlineMode ? `<span class="visit-offline-badge">${esc(t('farm.offline.visitorBadge'))}</span>` : ''}`;
-  renderStage($('#visitStage'), v.host.plots, v.host.land, 'visit');
+  const visitPlots = v.host.plots || [];
+  renderStage($('#visitStage'), visitPlots.filter((p) => Number(p?.slot) < 100), v.host.land, 'visit');
+  const fbArea = $('#visitFlowerbedArea');
+  if (fbArea) {
+    const fb = v.host.flowerbed;
+    const stageWrap = fbArea.closest('.farm-stage-wrap');
+    if (fb?.enabled) {
+      fbArea.hidden = false;
+      if (stageWrap) stageWrap.classList.add('has-flowerbed');
+      renderStage($('#visitFlowerbedStage'), visitPlots.filter((p) => Number(p?.slot) >= 100), fb, 'visit');
+    } else {
+      fbArea.hidden = true;
+      if (stageWrap) stageWrap.classList.remove('has-flowerbed');
+      const fbStage = $('#visitFlowerbedStage');
+      if (fbStage) { fbStage.innerHTML = ''; fbStage.style.backgroundImage = ''; }
+    }
+  }
   renderVisitDetail();
   renderVisitExhibit(v.host?.exhibit);
 }
@@ -141,7 +157,8 @@ export function renderVisitDetail() {
   const hasGoldWheel = !!v.visitor.hasGoldenWheelbarrow;
   const hasWheel = !!v.visitor.hasWheelbarrow || hasGoldWheel || Number(v.visitor.wheelbarrowCount) > 0;
   const offlineHost = !!v.host?.player?.offlineMode;
-  if (slot == null || !v.host.plots[slot]) {
+  const selectedPlot = slot == null ? null : (v.host.plots || []).find((p) => p && Number(p.slot) === Number(slot));
+  if (slot == null || !selectedPlot) {
     if (offlineHost) {
       box.innerHTML = `
         <div class="detail-title"><h3>${esc(t('visit.landTitle', { name: v.visit.ownerName }))}</h3><span class="detail-sub">${esc(v.host.land.name)}</span></div>
@@ -163,7 +180,7 @@ export function renderVisitDetail() {
       </div>`;
     return;
   }
-  const p = v.host.plots[slot];
+  const p = selectedPlot;
   if (p.empty) {
     if (offlineHost) {
       box.innerHTML = `<div class="detail-title"><h3>${esc(t('visit.emptyPlot', { slot: slot + 1 }))}</h3></div><p class="detail-line offline-readonly">${esc(t('farm.offline.visitorNotice'))}</p><p class="detail-line muted">${esc(t('visit.emptyText'))}</p>`;
@@ -240,8 +257,11 @@ export function renderVisitDetail() {
     box.innerHTML = html;
     return;
   }
-  if (p.stageIndex >= 3) {
-    if (steal <= 0) {
+  const visitCareBlocked = p.visitCareBlocked !== undefined ? !!p.visitCareBlocked : p.stageIndex >= 3;
+  if (visitCareBlocked) {
+    if (p.visitCanSteal === false) {
+      html += `<div class="visit-action-box"><p class="detail-line muted">当前阶段无法偷取。</p></div>`;
+    } else if (steal <= 0) {
       html += `<div class="visit-action-box"><p class="detail-line muted">${esc(usedStealTicket ? t('visit.usedUp') : t('visit.noStealTicket'))}</p></div>`;
     } else {
       html += `<div class="visit-action-box"><h4>${esc(t('visit.resultActionsTitle'))}</h4>`;

@@ -22,7 +22,7 @@ export function batchEligibleSlots(action) {
     else if (action === 'fertilize_all') ok = p.canFertilizeBase === true;
     if (!ok) continue;
     const target = batchTargetSlot(p);
-    if (Number.isInteger(target) && target >= 0 && target < 12) set.add(target);
+    if (Number.isInteger(target) && ((target >= 0 && target < 16) || (target >= 100 && target < 104))) set.add(target);
   }
   return Array.from(set).sort((a, b) => a - b);
 }

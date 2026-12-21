@@ -25,12 +25,12 @@ import {
   type FarmPlot,
   type FarmSlotPoint,
 } from './farm';
-import { FARM_CROP_REGISTRY } from './farm/crop-registry';
+import { FARM_CROP_REGISTRY, FARM_CROP_ROW_COUNT } from './farm/crop-registry';
 
 const SHEET_COLS = 5;
-const SHEET_ROWS = 6;
+const SHEET_ROWS = FARM_CROP_ROW_COUNT;
 const SPRITE_SIZE = 128;
-const GIANT_SHEET_COLS = 6;
+const GIANT_SHEET_COLS = FARM_CROP_ROW_COUNT;
 const GIANT_SPRITE_SIZE = 256;
 const GIANT_PIT_SHEET_COLS = 3;
 /** 土地底图的 2×2 地块区域：每格 224×184（4 列 × 3 行，外边界 x=64 / y=92 起），大坑图拉伸到 448×368 后四角对齐地块边角 */
@@ -244,10 +244,10 @@ export async function composeFarmImage(env: Env, land: FarmLandDef, plots: FarmP
     for (let i = 0; i < gmaxCropEntries.length; i++) gmaxCrops.set(gmaxCropEntries[i].row, await decodePng(cropBytes[i]));
   }
   if (base.width !== 1024 || base.height !== 720) throw new Error('土地底图尺寸不是 1024×720');
-  if (sheet.width !== SHEET_COLS * SPRITE_SIZE || sheet.height !== SHEET_ROWS * SPRITE_SIZE) throw new Error('作物雪碧图尺寸不是 640×768');
-  if (giantSheet.width !== GIANT_SHEET_COLS * GIANT_SPRITE_SIZE || giantSheet.height !== GIANT_SPRITE_SIZE) throw new Error('巨大化作物雪碧图尺寸不是 1536×256');
+    if (sheet.width !== SHEET_COLS * SPRITE_SIZE || sheet.height !== SHEET_ROWS * SPRITE_SIZE) throw new Error(`作物雪碧图尺寸不是 640×${SHEET_ROWS * SPRITE_SIZE}`);
+    if (giantSheet.width !== GIANT_SHEET_COLS * GIANT_SPRITE_SIZE || giantSheet.height !== GIANT_SPRITE_SIZE) throw new Error(`巨大化作物雪碧图尺寸不是 ${GIANT_SHEET_COLS * GIANT_SPRITE_SIZE}×256`);
   if (giantPitSheet.width !== GIANT_PIT_SHEET_COLS * GIANT_SPRITE_SIZE || giantPitSheet.height !== GIANT_SPRITE_SIZE) throw new Error('巨大化大坑雪碧图尺寸不是 768×256');
-  if (goldenGiantSheet.width !== GIANT_SHEET_COLS * GIANT_SPRITE_SIZE || goldenGiantSheet.height !== GIANT_SPRITE_SIZE) throw new Error('金巨大化作物雪碧图尺寸不是 1536×256');
+    if (goldenGiantSheet.width !== GIANT_SHEET_COLS * GIANT_SPRITE_SIZE || goldenGiantSheet.height !== GIANT_SPRITE_SIZE) throw new Error(`金巨大化作物雪碧图尺寸不是 ${GIANT_SHEET_COLS * GIANT_SPRITE_SIZE}×256`);
   const cropById = new Map<number, FarmCrop>();
   for (const c of crops) cropById.set(Number(c.id), c);
   const visualCache = new Map<string, DecodedPng | null>();

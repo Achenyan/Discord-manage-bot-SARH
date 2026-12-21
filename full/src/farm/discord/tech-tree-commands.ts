@@ -3,6 +3,7 @@ import { Env } from '../../types';
 import { deferComponentTask, deferEphemeralTask, ephemeral, jsonResp } from '../../interaction-kit';
 import { FARM_CROP_REGISTRY } from '../crop-registry';
 import { listFarmCrops } from '../crops';
+import { getFarmOrnamentalCropNameByStem, getFarmOrnamentalFruitNameByStem, getFarmOrnamentalStem } from '../ornamental';
 import { FARM_SOIL_COLOR } from '../foundation';
 import { listFarmInventory } from '../plot-repository';
 import { buildFarmTechTreePayload, unlockFarmTechTreeNode, type FarmTechTreeCropView, type FarmTechTreeNode } from '../tech-tree';
@@ -21,6 +22,14 @@ function effectText(effect: { name: string; value: number; unit: string }): stri
   return `${effect.name}${sign}${value}${effect.unit || ''}`;
 }
 function cropName(key: string): string { return FARM_CROP_REGISTRY.find((c) => c.key === key)?.name || key; }
+function costName(key: string): string {
+  const reg = FARM_CROP_REGISTRY.find((c) => c.key === key);
+  if (reg) return `${reg.name}果实`;
+  const fruit = getFarmOrnamentalFruitNameByStem(key);
+  if (fruit) return fruit;
+  const name = getFarmOrnamentalCropNameByStem(key);
+  return name ? `${name}果实` : key;
+}
 
 async function inventoryByCropKey(env: Env, guildId: string, userId: string): Promise<Map<string, number>> {
   const [crops, inventory] = await Promise.all([
@@ -29,7 +38,7 @@ async function inventoryByCropKey(env: Env, guildId: string, userId: string): Pr
   ]);
   const keyById = new Map<number, string>();
   for (const crop of crops) {
-    const key = FARM_CROP_REGISTRY.find((c) => c.name === crop.name)?.key;
+    const key = FARM_CROP_REGISTRY.find((c) => c.name === crop.name)?.key || getFarmOrnamentalStem(crop);
     if (key) keyById.set(Number(crop.id), key);
   }
   const out = new Map<string, number>();
@@ -52,7 +61,7 @@ function stateLabel(state: NodeState): string {
 function costText(node: FarmTechTreeNode, inventory: Map<string, number>): string {
   const costs = node.costs || [];
   if (!costs.length) return '无消耗';
-  return costs.map((cost) => `${cropName(cost.cropKey)}果实 ${inventory.get(cost.cropKey) || 0}/${Number(cost.quantity) || 0}`).join('、');
+  return costs.map((cost) => `${costName(cost.cropKey)} ${inventory.get(cost.cropKey) || 0}/${Number(cost.quantity) || 0}`).join('、');
 }
 function treeSelect(trees: FarmTechTreeCropView[], selected = ''): any {
   return {
@@ -104,7 +113,7 @@ async function treePanel(env: Env, guildId: string, userId: string, cropKey: str
     const effects = (node.effects || []).map(effectText).join('；') || '无数值效果';
     lines.push(`[${stateLabel(state)}] ${node.name}`);
     lines.push(`  效果：${effects}`);
-    lines.push(`  消耗：${(node.costs || []).map((cost) => `${cropName(cost.cropKey)}×${cost.quantity}`).join('、') || '无'}`);
+    lines.push(`  消耗：${(node.costs || []).map((cost) => `${costName(cost.cropKey)}×${cost.quantity}`).join('、') || '无'}`);
   }
   if (tree.nodes.length > 30) lines.push('', `节点较多，仅显示前30个；其余可在网页版查看。`);
   if (!tree.nodes.length) lines.push('这棵科技树当前还没有节点。');

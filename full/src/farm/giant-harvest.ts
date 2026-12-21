@@ -9,6 +9,7 @@ import { FarmLandDef, farmD1Changes } from './foundation';
 import { FarmPlot } from './growth';
 import { buildFarmStealTicketGrantStatement, type FarmStealTicketState } from './steal-tickets';
 import { FARM_GIANT_MULTIPLIER, getFarmGiantById } from './giant-repository';
+import { buildFarmSeedRetentionInsert, rollFarmLandChance } from './land-tech';
 
 /** 采收巨大化作物：清空同组四格，发放触发格最终产量 ×4（只发一份）；极巨化为中心最终预估 ×9 */
 export async function harvestFarmGiantPlot(
@@ -19,7 +20,7 @@ export async function harvestFarmGiantPlot(
   land: FarmLandDef,
   plot: FarmPlot,
   crop: FarmCrop
-): Promise<{ ok: boolean; amount: number; crop: FarmCrop | null; error?: string; giant?: boolean; clearedSlots?: number[]; gold?: boolean; goldStatue?: { key: string; name: string; quantity: number } | null; gigantamax?: boolean; gigantamaxStatue?: { key: string; name: string; quantity: number } | null; prop?: { id: number; name: string; quantity: number } | null; stealTicket?: FarmStealTicketState }> {
+): Promise<{ ok: boolean; amount: number; crop: FarmCrop | null; error?: string; giant?: boolean; clearedSlots?: number[]; gold?: boolean; goldStatue?: { key: string; name: string; quantity: number } | null; gigantamax?: boolean; gigantamaxStatue?: { key: string; name: string; quantity: number } | null; prop?: { id: number; name: string; quantity: number } | null; stealTicket?: FarmStealTicketState; seedRetained?: boolean }> {
   const giant = await getFarmGiantById(env.DB, guildId, userId, Number(plot.giant_id));
   if (!giant) return { ok: false, amount: 0, crop, error: '巨大化记录不存在，请返回农场刷新' };
   const gigantamax = Number(giant.is_gigantamax) === 1;
@@ -50,8 +51,11 @@ export async function harvestFarmGiantPlot(
       AND EXISTS (SELECT 1 FROM farm_giants WHERE id = ? AND guild_id = ? AND user_id = ? AND mutation_prop_id = ? AND mutation_quantity = ?)
       AND (SELECT COUNT(*) FROM farm_plots q WHERE q.guild_id = ? AND q.user_id = ? AND q.giant_id = ? AND (${matchClause})) = ?
       RETURNING id`).bind(guildId, userId, giantId, ...ids, giantId, guildId, userId, mutationPropId, mutationQuantity, guildId, userId, giantId, ...matchBinds, group.length),
-    harvestCredit(env.DB, guildId, userId, { cropId: crop.id, amount, propId: mutationPropId, propQuantity: mutationQuantity }, group.length),
   ];
+  // 省事改造Ⅱ：整组巨大化/极巨化完整收获只判一次50%；变异巨大化不计。
+  const seedRetained = !mutated && rollFarmLandChance(Number(plot.tech_land_seed_retention_pct) || 0);
+  if (seedRetained) stmts.push(buildFarmSeedRetentionInsert(env.DB, guildId, userId, Number(crop.id)));
+  stmts.push(harvestCredit(env.DB, guildId, userId, { cropId: crop.id, amount, propId: mutationPropId, propQuantity: mutationQuantity }, group.length));
   const goldDef = gold ? getGoldenExhibitByCropName(crop.name) : undefined;
   const gmaxDef = gigantamax ? getGigantamaxDefByCropName(crop.name) : undefined;
   if (goldDef) {
@@ -90,5 +94,5 @@ export async function harvestFarmGiantPlot(
     const propMeta = await getPropById(env.DB, guildId, mutationPropId).catch(() => null);
     prop = { id: mutationPropId, name: propMeta?.name || '变异道具', quantity: mutationQuantity };
   }
-  return { ok: true, amount, crop, giant: true, clearedSlots: slots, gold, goldStatue, gigantamax, gigantamaxStatue, prop, ...(stealTicket ? { stealTicket } : {}) };
+  return { ok: true, amount, crop, giant: true, clearedSlots: slots, gold, goldStatue, gigantamax, gigantamaxStatue, prop, ...(stealTicket ? { stealTicket } : {}), ...(seedRetained ? { seedRetained: true } : {}) };
 }

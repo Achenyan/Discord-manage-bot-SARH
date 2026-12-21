@@ -724,6 +724,10 @@ export interface ShopItem {
   restock_to: number;
   /** 限购刷新时间（小时；0=终身限购） */
   limit_reset_hours: number;
+  /** 农场商店·种子：红土地玩家购买时的专属折扣百分比（0=无；与全局土地折扣取较高） */
+  red_land_discount_pct?: number;
+  /** 农场商店·食材采购：食材图标路径（空则用默认图） */
+  food_icon?: string;
 }
 
 export interface IncomeCard {
@@ -1107,6 +1111,10 @@ export async function settleActivity(env: Env, guildId: string, activityId: numb
   const a = await env.DB.prepare('SELECT * FROM seniority_activities WHERE guild_id = ? AND id = ?').bind(guildId, activityId).first<SeniorityActivity>();
   if (!a) return { ok: false, message: '活动不存在' };
   if (a.status !== 'ACTIVE') return { ok: false, message: '该活动已结束' };
+  // 先原子抢占结算权：并发/重复点击只有一个请求能从 ACTIVE 改成 SETTLED，避免重复发奖。
+  const claimed = await env.DB.prepare("UPDATE seniority_activities SET status = 'SETTLED', settled_at = datetime('now') WHERE guild_id = ? AND id = ? AND status = 'ACTIVE' RETURNING id")
+    .bind(guildId, activityId).first<{ id?: number }>();
+  if (!claimed?.id) return { ok: false, message: '该活动已结束或已由其他结算处理' };
   const top = await env.DB
     .prepare('SELECT user_id, total_minutes FROM seniority_activity_entries WHERE activity_id = ? ORDER BY total_minutes DESC, updated_at ASC LIMIT 1')
     .bind(activityId)
@@ -1138,8 +1146,8 @@ export async function settleActivity(env: Env, guildId: string, activityId: numb
     msg = '已结算';
   }
   await env.DB
-    .prepare("UPDATE seniority_activities SET status = 'SETTLED', winner_user_id = ?, winner_minutes = ?, settled_at = datetime('now') WHERE id = ? AND guild_id = ?")
-    .bind(winner, wmin, activityId, guildId)
+    .prepare('UPDATE seniority_activities SET winner_user_id = ?, winner_minutes = ? WHERE id = ? AND guild_id = ? AND status = ?')
+    .bind(winner, wmin, activityId, guildId, 'SETTLED')
     .run();
   return { ok: true, message: msg };
 }
@@ -1188,32 +1196,30 @@ export interface WardrobeItem {
 /** 入柜或叠加同名时长（不立即上身）；返回条目 id 与是否叠加 */
 export async function addOrExtendWardrobe(env: Env, guildId: string, userId: string, roleId: string, itemName: string, source: string, durationMinutes: number | null): Promise<{ itemId: number; extended: boolean; expiresAt: string | null }> {
   if (!roleId) throw new Error('缺少身份组');
+  // 仅用于返回提示文案；真正的时长叠加/永久保护由下面的单条 UPSERT 原子完成，避免并发读改写丢时长或永久降级为限时。
   const existing = await env.DB
     .prepare("SELECT * FROM seniority_wardrobe WHERE guild_id = ? AND user_id = ? AND role_id = ? AND status IN ('OWNED','EQUIPPED') ORDER BY id DESC LIMIT 1")
     .bind(guildId, userId, roleId)
     .first<WardrobeItem>();
   if (durationMinutes == null) {
-    // 永久：已有则升级为永久，否则新建
-    if (existing) {
-      await env.DB.prepare("UPDATE seniority_wardrobe SET duration_minutes = NULL, expires_at = NULL, item_name = ?, updated_at = datetime('now') WHERE id = ?").bind(itemName, existing.id).run();
-      return { itemId: existing.id, extended: true, expiresAt: null };
-    }
-    const res = await env.DB.prepare("INSERT INTO seniority_wardrobe (guild_id, user_id, role_id, item_name, source, duration_minutes, expires_at, status) VALUES (?, ?, ?, ?, ?, NULL, NULL, 'OWNED')").bind(guildId, userId, roleId, itemName, source).run();
-    return { itemId: Number(res.meta.last_row_id), extended: false, expiresAt: null };
+    const row = await env.DB.prepare(`INSERT INTO seniority_wardrobe (guild_id, user_id, role_id, item_name, source, duration_minutes, expires_at, status)
+      VALUES (?, ?, ?, ?, ?, NULL, NULL, 'OWNED')
+      ON CONFLICT(guild_id, user_id, role_id) WHERE status IN ('OWNED','EQUIPPED') DO UPDATE SET
+        duration_minutes = NULL, expires_at = NULL, item_name = excluded.item_name, updated_at = datetime('now')
+      RETURNING id, expires_at`).bind(guildId, userId, roleId, itemName, source).first<{ id?: number; expires_at?: string | null }>();
+    return { itemId: Number(row?.id || 0), extended: !!existing, expiresAt: row?.expires_at ?? null };
   }
   const minutes = Math.max(0, durationMinutes);
-  if (existing) {
-    // 已经是永久条目：限时奖励不再叠加，也不能把 expires_at 从 NULL 改成时间（那会降级成限时）
-    if (existing.expires_at == null) {
-      return { itemId: existing.id, extended: false, expiresAt: null };
-    }
-    const newExp = addMinutesUtc(existing.expires_at, minutes);
-    await env.DB.prepare("UPDATE seniority_wardrobe SET expires_at = ?, duration_minutes = COALESCE(duration_minutes, 0) + ?, item_name = ?, updated_at = datetime('now') WHERE id = ?").bind(newExp, minutes, itemName, existing.id).run();
-    return { itemId: existing.id, extended: true, expiresAt: newExp };
-  }
   const exp = addMinutesUtc(null, minutes);
-  const res = await env.DB.prepare("INSERT INTO seniority_wardrobe (guild_id, user_id, role_id, item_name, source, duration_minutes, expires_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'OWNED')").bind(guildId, userId, roleId, itemName, source, minutes, exp).run();
-  return { itemId: Number(res.meta.last_row_id), extended: false, expiresAt: exp };
+  const row = await env.DB.prepare(`INSERT INTO seniority_wardrobe (guild_id, user_id, role_id, item_name, source, duration_minutes, expires_at, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'OWNED')
+    ON CONFLICT(guild_id, user_id, role_id) WHERE status IN ('OWNED','EQUIPPED') DO UPDATE SET
+      expires_at = CASE WHEN seniority_wardrobe.expires_at IS NULL THEN NULL ELSE datetime(seniority_wardrobe.expires_at, '+' || excluded.duration_minutes || ' minutes') END,
+      duration_minutes = CASE WHEN seniority_wardrobe.expires_at IS NULL THEN NULL ELSE COALESCE(seniority_wardrobe.duration_minutes, 0) + excluded.duration_minutes END,
+      item_name = excluded.item_name,
+      updated_at = datetime('now')
+    RETURNING id, expires_at`).bind(guildId, userId, roleId, itemName, source, minutes, exp).first<{ id?: number; expires_at?: string | null }>();
+  return { itemId: Number(row?.id || 0), extended: !!existing && existing.expires_at != null, expiresAt: row?.expires_at ?? null };
 }
 
 export async function listWardrobe(db: D1Database, guildId: string, userId: string): Promise<WardrobeItem[]> {

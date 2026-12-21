@@ -13,6 +13,8 @@ import { listOwnedFarmToolKinds } from './tool-ownership';
 import { FarmVisit, FARM_VISIT_GIANT_STEAL_COST, getFarmVisitGiantStealMultiplier, getFarmVisitQuotaMax, getFarmVisitStealRemaining, getFarmVisitTheftPenaltyPct, getFarmVisitTheftYieldBonusPct } from './visit-core';
 import { loadVisitContext, refreshVisitHost } from './visit-session';
 import { STEAL_MAX, quotaText, revisitSuffix } from './visit-quota-text';
+import { getFarmLandTechEffects, rollFarmLandChance } from './land-tech';
+import { isFarmOrnamentalCrop, isFarmStealableStage } from './ornamental';
 
 function prepareRevengeCredit(env: Env, visit: FarmVisit, guildId: string, ownerId: string, thiefId: string, at: number): D1PreparedStatement[] {
   if (Number(visit.is_revenge) === 1) return [];
@@ -32,17 +34,19 @@ async function triggerFarmPotatoMine(
   ownerId: string,
   trap: FarmPotatoMineTrap,
   maxSteal: number = STEAL_MAX,
-): Promise<{ ok: boolean; message: string; mineTriggered?: boolean; mineFee?: number; herbicideTriggered?: boolean; herbicideUsed?: number }> {
+): Promise<{ ok: boolean; message: string; mineTriggered?: boolean; mineFee?: number; herbicideTriggered?: boolean; herbicideUsed?: number; mineRetained?: boolean }> {
   const herbicide = await findMineTool(env, guildId, visitorId, 'HERBICIDE_SPRAY');
+  const ownerLandTech = herbicide ? null : await getFarmLandTechEffects(env.DB, guildId, ownerId);
+  const mineRetained = !herbicide && rollFarmLandChance(Number(ownerLandTech?.mineReuseChancePct) || 0);
   const inventoryGuard = herbicide
     ? 'AND EXISTS (SELECT 1 FROM farm_tool_inventory WHERE guild_id = ? AND user_id = ? AND item_id = ? AND quantity > 0)'
     : '';
   const statements = [
-    env.DB.prepare(`UPDATE farm_plots SET potato_mine=0,state_version=state_version+1,updated_at=datetime('now')
+    env.DB.prepare(`UPDATE farm_plots SET potato_mine=?,state_version=state_version+1,updated_at=datetime('now')
       WHERE id=? AND state_version=? AND guild_id=? AND user_id=? AND potato_mine=1
         AND EXISTS (SELECT 1 FROM farm_players WHERE guild_id=? AND user_id=? AND offline_mode=0)
         AND EXISTS (SELECT 1 FROM farm_visits WHERE id=? AND guild_id=? AND visitor_id=? AND owner_id=? AND steal_remaining>0)
-        ${inventoryGuard}`).bind(trap.mineId, trap.mineVersion, guildId, ownerId, guildId, ownerId, visitId, guildId, visitorId, ownerId,
+      ${inventoryGuard}`).bind(mineRetained ? 1 : 0, trap.mineId, trap.mineVersion, guildId, ownerId, guildId, ownerId, visitId, guildId, visitorId, ownerId,
       ...(herbicide ? [guildId, visitorId, herbicide.item_id] : [])),
   ];
   let feeIndex: number | undefined;
@@ -75,10 +79,10 @@ async function triggerFarmPotatoMine(
     };
   }
   const fee = -Number((results[feeIndex!]?.results?.[0] as { delta?: number } | undefined)?.delta ?? 0);
-  return { ok: true, mineTriggered: true, mineFee: fee, message: `你被伪装的土豆地雷骗了！医药费-${fee}` };
+  return { ok: true, mineTriggered: true, mineFee: fee, ...(mineRetained ? { mineRetained: true } : {}), message: `你被伪装的土豆地雷骗了！医药费-${fee}${mineRetained ? '；土地改造生效：这颗地雷未被消耗，仍会继续埋伏' : ''}` };
 }
 
-export async function performFarmVisitSteal(env: Env, guildId: string, visitId: number, visitorId: string, slot: number): Promise<{ ok: boolean; message: string; full?: boolean; stolen?: number; mineTriggered?: boolean; mineFee?: number; herbicideTriggered?: boolean; herbicideUsed?: number }> {
+export async function performFarmVisitSteal(env: Env, guildId: string, visitId: number, visitorId: string, slot: number): Promise<{ ok: boolean; message: string; full?: boolean; stolen?: number; mineTriggered?: boolean; mineFee?: number; herbicideTriggered?: boolean; herbicideUsed?: number; mineRetained?: boolean }> {
   const ctx = await loadVisitContext(env, guildId, visitId);
   if (!ctx) return { ok: false, message: '拜访记录不存在，请重新使用 /拜访土地' };
   if (String(ctx.visit.visitor_id) !== String(visitorId)) return { ok: false, message: '只有发起本次拜访的人可以互动' };
@@ -248,7 +252,7 @@ export async function performFarmVisitSteal(env: Env, guildId: string, visitId: 
   if (!crop) return { ok: false, message: '这个作物的配置已被删除' };
   const now = Date.now();
   const g = getFarmGrowthForPlot(crop, plot, now, ctx.land);
-  if (g.stageIndex < 3) return { ok: false, message: '只能偷取结果期的植物' };
+  if (!isFarmStealableStage(crop, g.stageIndex)) return { ok: false, message: isFarmOrnamentalCrop(crop) ? '观赏作物只能偷取结果期' : '只能偷取结果期的植物' };
 
   const penaltyPct = getFarmVisitTheftPenaltyPct(ctx.visit);
 

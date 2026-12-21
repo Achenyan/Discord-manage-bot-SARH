@@ -14,6 +14,7 @@ FarmPlot,
 FarmPlotBuff, getFarmGrowthForPlot
 } from './growth';
 import { getFarmPlot, getFarmPlotBuff } from './plot-repository';
+import { isFarmOrnamentalCrop } from './ornamental';
 
 export type FarmPropMutationTriggerType = '' | 'weather' | 'tool';
 
@@ -33,7 +34,7 @@ export interface FarmPropVisualDef {
   discordFruitingAsset: string;
   discordGiantAsset: string;
 }
-export const FARM_PROP_VISUALS: Record<'rotten_tomato' | 'ice_watermelon', FarmPropVisualDef> = {
+export const FARM_PROP_VISUALS: Record<'rotten_tomato' | 'ice_watermelon' | 'pumpkin_shell', FarmPropVisualDef> = {
   rotten_tomato: {
     fruitingImage: '/FSfarm/assets/mutations/rotten_tomato_fruiting.png',
     giantImage: '/FSfarm/assets/mutations/rotten_tomato_giant.png',
@@ -47,6 +48,13 @@ export const FARM_PROP_VISUALS: Record<'rotten_tomato' | 'ice_watermelon', FarmP
     fruitImage: '/FSfarm/assets/mutations/ice_watermelon_fruit.png',
     discordFruitingAsset: '/farm/mutations/ice_watermelon_fruiting.png',
     discordGiantAsset: '/farm/mutations/ice_giant_watermelon.png',
+  },
+  pumpkin_shell: {
+    fruitingImage: '/FSfarm/assets/mutations/pumpkin_shell_fruiting.png',
+    giantImage: '/FSfarm/assets/mutations/pumpkin_shell_giant.png',
+    fruitImage: '/FSfarm/assets/mutations/pumpkin_shell_fruit.png',
+    discordFruitingAsset: '/farm/mutations/pumpkin_shell_fruiting.png',
+    discordGiantAsset: '/farm/mutations/pumpkin_shell_giant.png',
   },
 };
 export function getFarmPropVisualByEffectType(effectType: unknown): FarmPropVisualDef | null {
@@ -262,6 +270,7 @@ export async function processFarmPropFruitingMutations(
     if (Number(plot.mutation_rolled) === 1) continue;
     const crop = cropMap.get(Number(plot.crop_id));
     if (!crop) continue;
+    if (isFarmOrnamentalCrop(crop)) continue;
     const growth = getGrowth(plot, crop);
     if (growth.stageIndex < 3) continue;
 
@@ -306,7 +315,15 @@ export async function processFarmPropFruitingMutations(
   return { changed };
 }
 
-async function getOwnedHerbicideRow(env: Env, guildId: string, userId: string): Promise<{ item_id: number; quantity: number } | null> {
+export const FARM_KOUJIAO_SAKE_TOOL_KIND = 'KOUJIAO_SAKE';
+export const FARM_KOUJIAO_SAKE_YIELD_BONUS_PCT = 50;
+/** 玖弦口嚼酒道具化：使用当刻预计产量 ×1.5，向下取整，至少 1。 */
+export function getFarmKoujiaoMutationQuantity(baseQuantity: unknown): number {
+  const base = Math.max(1, Math.trunc(Number(baseQuantity) || 0));
+  return Math.max(1, Math.floor(base * (1 + FARM_KOUJIAO_SAKE_YIELD_BONUS_PCT / 100)));
+}
+
+async function getOwnedHerbicideRow(env: Env, guildId: string, userId: string, toolKind: string = 'HERBICIDE_SPRAY'): Promise<{ item_id: number; quantity: number } | null> {
   return env.DB
     .prepare(
       `SELECT inv.item_id AS item_id, inv.quantity AS quantity
@@ -314,12 +331,21 @@ async function getOwnedHerbicideRow(env: Env, guildId: string, userId: string): 
          JOIN seniority_shop_items i ON i.id = inv.item_id AND i.guild_id = inv.guild_id
         WHERE inv.guild_id = ? AND inv.user_id = ? AND inv.quantity > 0
           AND i.guild_id = ? AND i.shop_key = 'farm' AND i.item_type = 'FARM_TOOL'
-          AND UPPER(TRIM(i.tool_kind)) = 'HERBICIDE_SPRAY'
+          AND UPPER(TRIM(i.tool_kind)) = UPPER(TRIM(?))
         ORDER BY inv.item_id ASC LIMIT 1`
     )
-    .bind(guildId, userId, guildId)
+    .bind(guildId, userId, guildId, toolKind)
     .first<{ item_id: number; quantity: number }>()
     .catch(() => null);
+}
+
+interface FarmMutationToolOptions {
+  toolKind: string;
+  toolName: string;
+  yieldBonusPct: number;
+  allowAllStages: boolean;
+  requireHerbicideTrigger: boolean;
+  sourceHint: string;
 }
 
 /**
@@ -327,12 +353,19 @@ async function getOwnedHerbicideRow(env: Env, guildId: string, userId: string): 
  * - 普通作物必须在结果期且未变异；消耗 1 个现有农场背包的除草剂；
  * - 普通巨大化（非金/非极巨化）也可在详情页使用；整组一次、按现有巨大化采收总数锁快照，消耗 1 个除草剂。
  */
-export async function useFarmMutationHerbicide(
+async function useFarmMutationTool(
   env: Env,
   guildId: string,
   userId: string,
   slot: number,
+  opts: FarmMutationToolOptions,
 ): Promise<{ ok: boolean; message: string; propId?: number; propName?: string; quantity?: number }> {
+  const toolName = opts.toolName;
+  const boostedQuantity = (baseQuantity: number): number => {
+    const base = Math.max(1, Math.trunc(Number(baseQuantity) || 0));
+    if (opts.yieldBonusPct === 0) return base;
+    return Math.max(1, Math.floor(base * (1 + opts.yieldBonusPct / 100)));
+  };
   if (await isFarmerOffline(env.DB, guildId, userId)) return { ok: false, message: FARM_OFFLINE_BLOCK_MESSAGE };
   const owner = await getFarmPlayer(env.DB, guildId, userId).catch(() => null);
   if (!owner?.land) return { ok: false, message: '请先认领土地' };
@@ -340,16 +373,22 @@ export async function useFarmMutationHerbicide(
   const plot = await getFarmPlot(env.DB, guildId, userId, slot);
   if (!plot) return { ok: false, message: '这块地没有作物' };
   if (Number(plot.weather_destroyed) === 1 || Number(plot.dry_withered) === 1 || String(plot.stolen_by || '').trim()) {
-    return { ok: false, message: '当前地块状态无法使用除草剂变异' };
+    return { ok: false, message: `当前地块状态无法使用${toolName}` };
   }
   const crop = await getFarmCrop(env.DB, guildId, plot.crop_id);
   if (!crop) return { ok: false, message: '这个作物的配置已被删除' };
+  if (isFarmOrnamentalCrop(crop)) return { ok: false, message: '观赏作物不参与道具化变异' };
   const config = await getFarmPropCropConfig(env.DB, guildId, Number(crop.id));
-  if (!config || config.trigger_type !== 'tool' || config.trigger_value !== 'herbicide') {
-    return { ok: false, message: '该作物未配置“农具：除草剂”的必变异条件' };
+  if (opts.requireHerbicideTrigger) {
+    if (!config || config.trigger_type !== 'tool' || config.trigger_value !== 'herbicide') {
+      return { ok: false, message: '该作物未配置“农具：除草剂”的必变异条件' };
+    }
+  } else if (!config || !(Number(config.prop_id) > 0)) {
+    return { ok: false, message: `该作物未配置道具化产物，无法使用${toolName}` };
   }
   const prop = await getPropById(env.DB, guildId, Number(config.prop_id));
-  const propName = prop?.name || '变异道具';
+  if (!prop) return { ok: false, message: `该作物配置的道具化产物不存在，无法使用${toolName}` };
+  const propName = prop.name;
 
   if (Number(plot.giant_id) > 0) {
     const giant = await env.DB
@@ -359,7 +398,7 @@ export async function useFarmMutationHerbicide(
       .catch(() => null);
     if (!giant) return { ok: false, message: '巨大化记录不存在，请刷新农场' };
     if (Number(giant.is_gold) === 1 || Number(giant.is_gigantamax) === 1) return { ok: false, message: '金巨大化与极巨化不参与道具化变异' };
-    if (Number(giant.mutation_prop_id) > 0 && Number(giant.mutation_quantity) > 0) return { ok: false, message: '这株巨大化作物已经变异，无需再使用除草剂' };
+    if (Number(giant.mutation_prop_id) > 0 && Number(giant.mutation_quantity) > 0) return { ok: false, message: `这株巨大化作物已经变异，无需再使用${toolName}` };
     const groupRes = await env.DB
       .prepare('SELECT id, crop_id, weather_destroyed, dry_withered, stolen_by FROM farm_plots WHERE guild_id = ? AND user_id = ? AND giant_id = ?')
       .bind(guildId, userId, giant.id)
@@ -368,9 +407,9 @@ export async function useFarmMutationHerbicide(
     if (group.length !== 4 || group.some((p) => Number(p.crop_id) !== Number(crop.id) || Number(p.weather_destroyed) === 1 || Number(p.dry_withered) === 1 || String(p.stolen_by || '').trim())) {
       return { ok: false, message: '这株巨大化作物的状态已变化，请刷新后重试' };
     }
-    const herbicide = await getOwnedHerbicideRow(env, guildId, userId);
-    if (!herbicide) return { ok: false, message: '除草剂不足：需要持有并使用 1 个除草剂（可在供销社购买）' };
-    const quantity = getFarmGiantPropSnapshot(giant,plot.tech_tree_yield_pct);
+    const herbicide = await getOwnedHerbicideRow(env, guildId, userId, opts.toolKind);
+    if (!herbicide) return { ok: false, message: `${toolName}不足：需要持有并使用 1 个${toolName}${opts.sourceHint}` };
+    const quantity = boostedQuantity(getFarmGiantPropSnapshot(giant,plot.tech_tree_yield_pct));
     try {
       const results = await env.DB.batch([
         env.DB
@@ -385,28 +424,32 @@ export async function useFarmMutationHerbicide(
           .bind(guildId, userId, herbicide.item_id),
       ]);
       if (farmD1Changes(results[0]) < 1 || farmD1Changes(results[1]) < 1) {
-        return { ok: false, message: '除草剂使用失败：库存不足或巨大化状态已变化，未发生变异' };
+        return { ok: false, message: `${toolName}使用失败：库存不足或巨大化状态已变化，未发生变异` };
       }
     } catch (e) {
-      console.error('[farm] giant mutation herbicide error', e);
-      return { ok: false, message: '除草剂使用失败，请稍后重试' };
+      console.error('[farm] giant mutation tool error', e);
+      return { ok: false, message: `${toolName}使用失败，请稍后重试` };
     }
     return {
       ok: true,
       propId: Number(config.prop_id),
       propName,
       quantity,
-      message: `使用除草剂成功：这株普通巨大化${crop.name}发生100%变异，预计收获道具「${propName}」×${quantity}（收获后放入 /我的道具 背包）。`,
+      message: opts.yieldBonusPct > 0
+        ? `使用${toolName}成功：这株普通巨大化${crop.name}直接进入道具化并提高产量${opts.yieldBonusPct}%，预计收获道具「${propName}」×${quantity}（收获后放入 /我的道具 背包）。`
+        : `使用${toolName}成功：这株普通巨大化${crop.name}发生100%变异，预计收获道具「${propName}」×${quantity}（收获后放入 /我的道具 背包）。`,
     };
   }
 
-  const growth = getFarmGrowthForPlot(crop, plot, Date.now(), land);
-  if (growth.stageIndex < 3) return { ok: false, message: '除草剂变异仅可在结果期使用' };
-  if (Number(plot.mutation_prop_id) > 0 && Number(plot.mutation_quantity) > 0) return { ok: false, message: '这株作物已经变异，无需再使用除草剂' };
-  const herbicide = await getOwnedHerbicideRow(env, guildId, userId);
-  if (!herbicide) return { ok: false, message: '除草剂不足：需要持有并使用 1 个除草剂（可在供销社购买）' };
+  if (!opts.allowAllStages) {
+    const growth = getFarmGrowthForPlot(crop, plot, Date.now(), land);
+    if (growth.stageIndex < 3) return { ok: false, message: '除草剂变异仅可在结果期使用' };
+  }
+  if (Number(plot.mutation_prop_id) > 0 && Number(plot.mutation_quantity) > 0) return { ok: false, message: `这株作物已经变异，无需再使用${toolName}` };
+  const herbicide = await getOwnedHerbicideRow(env, guildId, userId, opts.toolKind);
+  if (!herbicide) return { ok: false, message: `${toolName}不足：需要持有并使用 1 个${toolName}${opts.sourceHint}` };
   const buff = await getFarmPlotBuff(env.DB, guildId, userId, slot);
-  const quantity = getFarmPlotPropSnapshot(crop, plot, land, buff);
+  const quantity = boostedQuantity(getFarmPlotPropSnapshot(crop, plot, land, buff));
   const version = Math.max(0, Math.trunc(Number(plot.state_version) || 0));
   try {
     const results = await env.DB.batch([
@@ -422,17 +465,53 @@ export async function useFarmMutationHerbicide(
         .bind(guildId, userId, herbicide.item_id),
     ]);
     if (farmD1Changes(results[0]) < 1 || farmD1Changes(results[1]) < 1) {
-      return { ok: false, message: '除草剂使用失败：库存不足或作物状态已变化，未发生变异' };
+      return { ok: false, message: `${toolName}使用失败：库存不足或作物状态已变化，未发生变异` };
     }
   } catch (e) {
-    console.error('[farm] mutation herbicide error', e);
-    return { ok: false, message: '除草剂使用失败，请稍后重试' };
+    console.error('[farm] mutation tool error', e);
+    return { ok: false, message: `${toolName}使用失败，请稍后重试` };
   }
   return {
     ok: true,
     propId: Number(config.prop_id),
     propName,
     quantity,
-    message: `使用除草剂成功：${slot + 1}号地${crop.name}发生100%变异，预计收获道具「${propName}」×${quantity}（收获后放入 /我的道具 背包）。`,
+    message: opts.yieldBonusPct > 0
+      ? `使用${toolName}成功：${slot + 1}号地${crop.name}直接进入道具化并提高产量${opts.yieldBonusPct}%，预计收获道具「${propName}」×${quantity}（收获后放入 /我的道具 背包）。`
+      : `使用${toolName}成功：${slot + 1}号地${crop.name}发生100%变异，预计收获道具「${propName}」×${quantity}（收获后放入 /我的道具 背包）。`,
   };
+}
+
+/** 除草剂主动变异：仅白名单且必变异条件为“农具：除草剂”的作物可用，普通作物须到结果期，普通巨大化整组可用。 */
+export async function useFarmMutationHerbicide(
+  env: Env,
+  guildId: string,
+  userId: string,
+  slot: number,
+): Promise<{ ok: boolean; message: string; propId?: number; propName?: string; quantity?: number }> {
+  return useFarmMutationTool(env, guildId, userId, slot, {
+    toolKind: 'HERBICIDE_SPRAY',
+    toolName: '除草剂',
+    yieldBonusPct: 0,
+    allowAllStages: false,
+    requireHerbicideTrigger: true,
+    sourceHint: '（可在供销社购买）',
+  });
+}
+
+/** 玖弦口嚼酒：普通作物任意生长阶段或普通巨大化可用，直接按作物配置道具化并使当刻产量快照 +50%。 */
+export async function useFarmMutationKoujiao(
+  env: Env,
+  guildId: string,
+  userId: string,
+  slot: number,
+): Promise<{ ok: boolean; message: string; propId?: number; propName?: string; quantity?: number }> {
+  return useFarmMutationTool(env, guildId, userId, slot, {
+    toolKind: FARM_KOUJIAO_SAKE_TOOL_KIND,
+    toolName: '玖弦口嚼酒',
+    yieldBonusPct: FARM_KOUJIAO_SAKE_YIELD_BONUS_PCT,
+    allowAllStages: true,
+    requireHerbicideTrigger: false,
+    sourceHint: '（由酿酒桶产出）',
+  });
 }

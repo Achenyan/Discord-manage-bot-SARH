@@ -53,7 +53,8 @@ import { handleGetUsage, handlePublicUsage } from './api/usage';
 import { handleChartImage } from './api/chart';
 import { handleMessageRewrite, handleRewriteTargets } from './api/rewrite';
 import { handlePropList, handlePropSave, handlePropDelete, handlePropGive } from './api/props';
-import { handleFarmCropList, handleFarmCropSave, handleFarmCropDelete, handleFarmWeatherGet, handleFarmWeatherSave, handleFarmGiantGet, handleFarmGiantSave, handleFarmVisitGet, handleFarmVisitSave, handleFarmTuningGet, handleFarmTuningSave, handleFarmPropCropGet, handleFarmPropCropSave, handleFarmPropCropDelete, handleFarmTaxGet, handleFarmTaxSave, handleFarmWorkshopAdminGet, handleFarmWorkshopAdminSave, handleFarmWorkshopAdminPlayer } from './api/farm';
+import { handleFarmCropList, handleFarmCropSave, handleFarmCropDelete, handleFarmWeatherGet, handleFarmWeatherSave, handleFarmGiantGet, handleFarmGiantSave, handleFarmVisitGet, handleFarmVisitSave, handleFarmTuningGet, handleFarmTuningSave, handleFarmPropCropGet, handleFarmPropCropSave, handleFarmPropCropDelete, handleFarmTaxGet, handleFarmTaxSave, handleFarmVatGet, handleFarmVatSave, handleFarmWorkshopAdminGet, handleFarmWorkshopAdminSave, handleFarmWorkshopAdminPlayer } from './api/farm';
+import { processDueFarmWorkshopContinuous } from './farm/workshop-continuous';
 import { processDueFarmWeather } from './farm';
 import { handleFarmImage } from './farm-image';
 import { handleFarmShopList, handleFarmShopSave, handleFarmShopDelete, handleFarmShopRestock, handleFarmShopReorder } from './api/farmshop';
@@ -158,6 +159,7 @@ async function runScheduled(env: Env, ctx: ExecutionContext): Promise<void> {
     tasks.push(ensureChartSnapshots(env).catch((e) => console.error('scheduled chart snapshot error:', e)));
     tasks.push(runStockBucketFallback(env).catch((e) => console.error('scheduled stock bucket fallback error:', e)));
     tasks.push(processDueFarmWeather(env).catch((e) => console.error('scheduled farm weather error:', e)));
+    tasks.push(processDueFarmWorkshopContinuous(env).catch((e) => console.error('scheduled farm continuous brewing error:', e)));
   ctx.waitUntil(Promise.allSettled(tasks));
   await Promise.allSettled(tasks);
 }
@@ -344,7 +346,9 @@ async function handleApi(request: Request, env: Env, url: URL, ctx: ExecutionCon
   if (pathname === '/api/farm/tuning' && method === 'GET') return handleFarmTuningGet(request, env);
   if (pathname === '/api/farm/tuning' && method === 'POST') return handleFarmTuningSave(request, env);
   if (pathname === '/api/farm/tax' && method === 'GET') return handleFarmTaxGet(request, env);
-  if (pathname === '/api/farm/tax' && method === 'POST') return handleFarmTaxSave(request, env);
+    if (pathname === '/api/farm/tax' && method === 'POST') return handleFarmTaxSave(request, env);
+    if (pathname === '/api/farm/vat' && method === 'GET') return handleFarmVatGet(request, env);
+    if (pathname === '/api/farm/vat' && method === 'POST') return handleFarmVatSave(request, env);
   if (pathname === '/api/farm/workshop' && method === 'GET') return handleFarmWorkshopAdminGet(request, env);
   if (pathname === '/api/farm/workshop' && method === 'POST') return handleFarmWorkshopAdminSave(request, env);
   if (pathname === '/api/farm/workshop/player-workers' && method === 'POST') return handleFarmWorkshopAdminPlayer(request, env);

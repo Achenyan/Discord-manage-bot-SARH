@@ -7,7 +7,7 @@ import { Env } from '../types';
 import { FarmCrop, getFarmCrop, listFarmCrops } from './crops';
 import { FARM_SOIL_COLOR, getFarmFertilizerGrowthMinutes } from './foundation';
 import { getFarmGiantById, listFarmGiants, processFarmGiantCandidates } from './giants';
-import { FARM_SLOT_COUNT, FARM_STAGE_LABEL, FarmPlot, getFarmEffectiveWeedCount, getFarmGrowthForPlot, getFarmPlotLandForCrop, getFarmStageEmoji, parseFarmWaterTimes } from './growth';
+import { FARM_SLOT_COUNT, FARM_STAGE_LABEL, FarmPlot, getFarmEffectiveWeedCount, getFarmGrowthForPlot, getFarmPlotEffectiveWeedMask, getFarmPlotGrowthArgs, getFarmPlotLandForCrop, getFarmStageEmoji } from './growth';
 import { FarmPotatoMineTrap, getFarmPotatoMineTrapForSlot, listFarmPotatoMineTraps } from './mines';
 import { getFarmPlot, listFarmPlots } from './plot-repository';
 import { listOwnedFarmToolKinds } from './tool-ownership';
@@ -17,6 +17,8 @@ import { loadVisitContext, refreshVisitHost, visitPlotButtonLabel } from './visi
 import { buildFarmWeatherDetailLine, ensureFarmWeather, getFarmWeatherDef } from './weather';
 import { farmStealTicketNeedText, getFarmStealTicketState } from './steal-tickets';
 import { getFarmTechTreeEffectTotals } from './tech-effects';
+import { getFarmLandTechEffects } from './land-tech';
+import { getFarmFertilizableStageLimit, isFarmStealableStage } from './ornamental';
 /** 拜访土地总览 */
 export async function buildFarmVisitView(env: Env, guildId: string, visitId: number): Promise<{ embeds: any[]; components: any[] } | null> {
   const ctx = await loadVisitContext(env, guildId, visitId);
@@ -52,8 +54,9 @@ export async function buildFarmVisitView(env: Env, guildId: string, visitId: num
   const superSteal = Number(ctx.visit.used_super_steal) === 1;
   const { helpMax, stealMax } = getFarmVisitQuotaMax(ctx.visit);
   const usedStealTicket = Number(ctx.visit.used_steal_ticket) === 1 || stealRemaining > 0;
+  const visitorLandTech = await getFarmLandTechEffects(env.DB, guildId, String(ctx.visit.visitor_id));
   const lines: string[] = [
-    buildFarmWeatherDetailLine({ weather: weatherDef, nextWeather: weatherInfo?.nextWeather || getFarmWeatherDef('cloudy'), nextSwitchAt: Number(weatherInfo?.nextSwitchAt ?? now), rotationMinutes: Number(weatherInfo?.rotationMinutes ?? 60) }, visitorToolKinds.has('RADIO')),
+    buildFarmWeatherDetailLine({ weather: weatherDef, nextWeather: weatherInfo?.nextWeather || getFarmWeatherDef('cloudy'), nextSwitchAt: Number(weatherInfo?.nextSwitchAt ?? now), rotationMinutes: Number(weatherInfo?.rotationMinutes ?? 60) }, visitorToolKinds.has('RADIO'), Math.random, visitorLandTech.radioErrorReductionPct),
     `东道主：<@${ctx.visit.owner_id}> · 土地：${ctx.land.name}（${ctx.land.effectText}）`,
     revenge
       ? `复仇拜访（无冷却）：**仅可偷菜，偷菜额度 ${stealRemaining}/${stealMax}**（普通偷取消耗 1 次，巨大化偷取消耗 ${FARM_VISIT_GIANT_STEAL_COST} 次）`
@@ -210,19 +213,21 @@ export async function buildFarmVisitPlantView(env: Env, guildId: string, visitId
     lines.push(`当前状态：${crop.name} 因持续干涸枯死`);
     lines.push('已经枯死的植物无法互动，需要东道主清理后重新种植。');
   } else {
-    const waterTimes = parseFarmWaterTimes(plot.water_times);
+    const waterTimes = getFarmPlotGrowthArgs(plot, ctx.land).opts.waterTimes;
     const plotLand = getFarmPlotLandForCrop(plot, ctx.land);
     const g = getFarmGrowthForPlot(crop, plot, now, ctx.land);
-    const weedMask = Math.max(0, Math.trunc(Number(plot.weed_mask) || 0));
-    const weedCount = getFarmEffectiveWeedCount(plotLand, weedMask);
+    const weedMask = getFarmPlotEffectiveWeedMask(plot, plot.weed_mask);
+    const weedCount = getFarmEffectiveWeedCount(plotLand, plot.weed_mask, plot);
     const weedBonusPct = parseFarmPlotLandSnapshot(plot.land_snapshot).weedBonusPct ?? 10;
     const dryRatePct = parseFarmPlotLandSnapshot(plot.land_snapshot).dryGrowthRatePct ?? 50;
     const fertMask = Math.max(0, Math.trunc(Number(plot.fert_mask) || 0));
-    const fertPct = Math.max(0, Math.trunc(Number(plot.fert_yield_pct) || 0));
-    lines.push(`当前状态：${FARM_STAGE_LABEL[g.stage]}${g.dry ? ` · 干涸（生长速度 ${dryRatePct}%）` : ''}${weedCount ? ` · 除草加成 +${Math.round(weedCount * weedBonusPct * 100) / 100}%${plotLand.autoWeed ? '（红土地自动满额）' : ''}` : ''}${fertPct ? ` · 肥料加成 +${fertPct}%` : ''}`);
-    if (g.stageIndex >= 3) {
-      lines.push('结果期作物只能由东道主采收，访客不能浇水、除草或施肥。');
-      if (stealRemaining <= 0) {
+    const fertPct = Math.trunc(Number(plot.fert_yield_pct) || 0);
+    lines.push(`当前状态：${FARM_STAGE_LABEL[g.stage]}${g.dry ? ` · 干涸（生长速度 ${dryRatePct}%）` : ''}${weedCount ? ` · 除草加成 +${Math.round(weedCount * weedBonusPct * 100) / 100}%${plotLand.autoWeed ? '（红土地自动满额）' : ''}` : ''}${fertPct ? ` · 肥料加成 ${fertPct > 0 ? '+' : ''}${fertPct}%` : ''}`);
+    if (g.stageIndex >= getFarmFertilizableStageLimit(crop)) {
+      lines.push('当前阶段只能由东道主采收，访客不能浇水、除草或施肥。');
+      if (!isFarmStealableStage(crop, g.stageIndex)) {
+        lines.push('当前阶段无法偷取。');
+      } else if (stealRemaining <= 0) {
         lines.push(usedStealTicket ? `本次拜访的偷菜额度已用完，无法偷菜。` : `本次未使用偷菜券，无偷菜次数，无法偷菜。`);
       } else {
         const toolKinds = await listOwnedFarmToolKinds(env, guildId, ctx.visit.visitor_id).catch(() => new Set<string>());
@@ -305,7 +310,9 @@ export async function buildFarmVisitFertilizerMenu(env: Env, guildId: string, vi
         const parts: string[] = [];
         const effectiveGrowthMinutes = getFarmFertilizerGrowthMinutes(ctx.land, it.growth_minutes + (fertTech?.fertilizerGrowthMinutes || 0));
         if (effectiveGrowthMinutes > 0) parts.push(`生长增快 ${effectiveGrowthMinutes} 分钟`);
-        if (it.yield_pct + (fertTech?.fertilizerYieldPct || 0) > 0) parts.push(`产量提升 ${it.yield_pct + (fertTech?.fertilizerYieldPct || 0)}%`);
+        const effYield = Number(it.yield_pct) < 0 ? Number(it.yield_pct) : it.yield_pct + (fertTech?.fertilizerYieldPct || 0);
+        if (effYield > 0) parts.push(`产量提升 ${effYield}%`);
+        else if (effYield < 0) parts.push(`产量降低 ${Math.abs(effYield)}%`);
         lines.push(`· ${it.emoji ? it.emoji + ' ' : ''}${it.name}（持有 ×${it.quantity}）：${parts.join(' · ') || '未配置效果'}`);
       }
       const list = owned.slice(0, 20);

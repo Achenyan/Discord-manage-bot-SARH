@@ -26,8 +26,8 @@ export interface FarmShopPriceQuote {
 
 /** 黄土地折扣只作用于资历/鸡屎标价的种子与农具，回收按原需求。 */
 export function quoteFarmShopPrice(
-  item: { item_type?: unknown; price?: unknown; jishi_price?: unknown; tool_kind?: unknown },
-  land: Pick<FarmLandDef, 'shopDiscountPct'> | null | undefined,
+  item: { item_type?: unknown; price?: unknown; jishi_price?: unknown; tool_kind?: unknown; red_land_discount_pct?: unknown },
+  land: (Pick<FarmLandDef, 'shopDiscountPct'> & { key?: unknown }) | null | undefined,
   seedPricePct: number | null = null,
   fertilizerPricePct: number | null = null,
 ): FarmShopPriceQuote {
@@ -35,9 +35,15 @@ export function quoteFarmShopPrice(
   const originalJishiPrice = Math.max(0, Number(item.jishi_price) || 0);
   const eligible = item.item_type === 'SEED' || item.item_type === 'FARM_TOOL';
   const rawPct = Number(land?.shopDiscountPct);
-  const discountPct = eligible && Number.isFinite(rawPct)
+  const baseDiscountPct = eligible && Number.isFinite(rawPct)
     ? Math.max(0, Math.min(100, Math.trunc(rawPct)))
     : 0;
+  // 种子专属红土地折扣：仅该商品在红土地生效，与全局土地折扣取较高（不叠加）。
+  const redRawPct = Number(item.red_land_discount_pct);
+  const redLandPct = eligible && String(land?.key || '') === 'red_land' && Number.isFinite(redRawPct)
+    ? Math.max(0, Math.min(100, Math.trunc(redRawPct)))
+    : 0;
+  const discountPct = Math.max(baseDiscountPct, redLandPct);
   let price = originalPrice > 0 && discountPct > 0
     ? Math.max(0, Math.ceil(originalPrice * (100 - discountPct) / 100))
     : originalPrice;

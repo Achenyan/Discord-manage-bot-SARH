@@ -4,12 +4,14 @@ import { Env } from '../types';
 import { getFarmCrop } from './crops';
 import { useFarmFertilizer } from './fertilizer';
 import { farmD1Changes } from './foundation';
-import { getFarmGrowthForPlot, getFarmPlotLandForCrop, parseFarmWaterTimes } from './growth';
+import { getFarmGrowthForPlot, getFarmPlotEffectiveWeedMask, getFarmPlotGrowthArgs, getFarmPlotLandForCrop } from './growth';
 import { getFarmPlot } from './plot-repository';
 import { getFarmVisit, getFarmVisitHelpRemaining, getFarmVisitStealRemaining } from './visit-core';
 import { loadVisitContext, refreshVisitHost } from './visit-session';
 import { buildFarmStealTicketGrantStatement } from './steal-tickets';
 import { HELP_MAX, quotaText, revisitSuffix } from './visit-quota-text';
+import { getFarmFertilizableStageLimit } from './ornamental';
+import { getFarmFoodEffect } from './food-effects';
 
 /** 访客帮忙浇水/除草；成功后扣 1 次照料额度，失败不扣 */
 export async function performFarmVisitAction(env: Env, guildId: string, visitId: number, visitorId: string, slot: number, action: 'water' | 'weed'): Promise<{ ok: boolean; message: string }> {
@@ -33,15 +35,15 @@ export async function performFarmVisitAction(env: Env, guildId: string, visitId:
   const now = Date.now();
   const plotLand = getFarmPlotLandForCrop(plot, ctx.land);
   const g = getFarmGrowthForPlot(crop, plot, now, ctx.land);
-  if (g.stageIndex >= 3) return { ok: false, message: action === 'water' ? '结果期不能再浇水了' : '结果期不能再除草了' };
+  if (g.stageIndex >= getFarmFertilizableStageLimit(crop)) return { ok: false, message: action === 'water' ? '当前阶段不能再浇水了' : '当前阶段不能再除草了' };
   const verb = action === 'water' ? '浇水' : '除草';
   let hostStatement: D1PreparedStatement;
   let actionMessage = '';
+  let weedFood: Awaited<ReturnType<typeof getFarmFoodEffect>> = null;
   if (action === 'water') {
     if (!plotLand.needsWater) return { ok: false, message: '这块地的作物快照无需浇水' };
-    const parsed = parseFarmWaterTimes(plot.water_times);
-    const waterTimes: Array<number | null> = [parsed[0] ?? null, parsed[1] ?? null, parsed[2] ?? null, parsed[3] ?? null];
-    if (waterTimes[g.stageIndex] != null) return { ok: false, message: '这个阶段已经浇过水了' };
+    const waterTimes = getFarmPlotGrowthArgs(plot, ctx.land).opts.waterTimes;
+    if (waterTimes[g.stageIndex] != null) return { ok: false, message: '这个阶段已经浇过水或已自动免浇水了' };
     waterTimes[g.stageIndex] = now;
     actionMessage = '已浇水，干涸状态解除';
     hostStatement = env.DB
@@ -49,14 +51,17 @@ export async function performFarmVisitAction(env: Env, guildId: string, visitId:
       .bind(JSON.stringify(waterTimes), plot.id, guildId, ownerId, Math.max(0, Math.trunc(Number(plot.state_version) || 0)), visitId, guildId, visitorId);
   } else {
     if (plotLand.autoWeed) return { ok: false, message: '这块地的作物快照无需手动除草' };
-    const mask = Math.max(0, Math.trunc(Number(plot.weed_mask) || 0));
+    const mask = getFarmPlotEffectiveWeedMask(plot, plot.weed_mask);
     const bit = 1 << g.stageIndex;
-    if (mask & bit) return { ok: false, message: '这个阶段已经除过草了' };
+    if (mask & bit) return { ok: false, message: '这个阶段已经除过草或已自动除草了' };
     const weedBonusPct = parseFarmPlotLandSnapshot(plot.land_snapshot).weedBonusPct ?? 10;
-    actionMessage = `已除草，最终产量 +${weedBonusPct}%`;
+    const activeFood = await getFarmFoodEffect(env.DB, guildId, ownerId).catch(() => null);
+    weedFood = activeFood?.def.kind === 'weed' ? activeFood : null;
+    const foodMult = weedFood ? weedFood.multiplier : 1;
+    actionMessage = `已除草，最终产量 +${weedBonusPct}%${weedFood ? `；蛋炒饭效果使本次最终产量×${weedFood.multiplier}` : ''}`;
     hostStatement = env.DB
-      .prepare("UPDATE farm_plots SET weed_mask = weed_mask | ?, state_version = COALESCE(state_version, 0) + 1, updated_at = datetime('now') WHERE id = ? AND guild_id = ? AND user_id = ? AND COALESCE(state_version, 0) = ? AND COALESCE(giant_id, 0) = 0 AND weather_destroyed = 0 AND dry_withered = 0 AND (weed_mask & ?) = 0 AND EXISTS (SELECT 1 FROM farm_visits WHERE id = ? AND guild_id = ? AND visitor_id = ? AND COALESCE(is_revenge, 0) = 0 AND help_remaining > 0)")
-      .bind(bit, plot.id, guildId, ownerId, Math.max(0, Math.trunc(Number(plot.state_version) || 0)), bit, visitId, guildId, visitorId);
+      .prepare("UPDATE farm_plots SET weed_mask = weed_mask | ?, food_yield_mult = COALESCE(food_yield_mult, 1) * ?, state_version = COALESCE(state_version, 0) + 1, updated_at = datetime('now') WHERE id = ? AND guild_id = ? AND user_id = ? AND COALESCE(state_version, 0) = ? AND COALESCE(giant_id, 0) = 0 AND weather_destroyed = 0 AND dry_withered = 0 AND (weed_mask & ?) = 0 AND EXISTS (SELECT 1 FROM farm_visits WHERE id = ? AND guild_id = ? AND visitor_id = ? AND COALESCE(is_revenge, 0) = 0 AND help_remaining > 0)")
+      .bind(bit, foodMult, plot.id, guildId, ownerId, Math.max(0, Math.trunc(Number(plot.state_version) || 0)), bit, visitId, guildId, visitorId);
   }
   const helpText = `给${slot + 1}号地的${crop.name}${verb}`;
   const visitStatement = env.DB
@@ -64,7 +69,12 @@ export async function performFarmVisitAction(env: Env, guildId: string, visitId:
     .bind(helpText, visitId, guildId, visitorId);
   let results: D1Result[];
   try {
-    results = await env.DB.batch([hostStatement, visitStatement, buildFarmStealTicketGrantStatement(env.DB, guildId, visitorId, 0.5)]);
+    const statements = [hostStatement, visitStatement, buildFarmStealTicketGrantStatement(env.DB, guildId, visitorId, 0.5)];
+    if (weedFood) {
+      statements.push(env.DB.prepare("UPDATE farm_food_effects SET remaining = MAX(0, remaining - 1), updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND effect_type = ? AND remaining > 0 AND EXISTS (SELECT 1 FROM farm_plots WHERE id = ? AND COALESCE(state_version, 0) = ?)")
+        .bind(guildId, ownerId, weedFood.effectType, plot.id, Math.max(0, Math.trunc(Number(plot.state_version) || 0)) + 1));
+    }
+    results = await env.DB.batch(statements);
   } catch (e) {
     console.error('[farmvisit] atomic care action error', e);
     return { ok: false, message: `${verb}失败，本次未扣除照料额度，请稍后重试` };

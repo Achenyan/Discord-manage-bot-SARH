@@ -1,4 +1,4 @@
-# 一键部署脚本（应用远程 D1 迁移 v3→v136 + 发布 Worker）
+# 一键部署脚本（应用远程 D1 迁移 v3→v174 + 发布 Worker）
 # 前提：已通过 `wrangler login` 或设置 $env:CLOUDFLARE_API_TOKEN 完成认证
 $ErrorActionPreference = 'Continue'
 Push-Location $PSScriptRoot
@@ -139,6 +139,42 @@ $migrations = @(
   'migration-v134-long-term-crop.sql'
   'migration-v135-cooldown-snapshot.sql'
   'migration-v136-production-goods-recycle.sql'
+  'migration-v137-production-vat.sql'
+  'migration-v138-wine-reverse.sql'
+  'migration-v139-wine-reverse-effect-text.sql'
+  'migration-v140-kouqiu-one-use.sql'
+  'migration-v141-pumpkin.sql'
+  'migration-v142-pumpkin-shell-shield.sql'
+  'migration-v143-wheat-beer-recipe.sql'
+  'migration-v144-qingniao-beer-prop.sql'
+  'migration-v145-yongchuang-beer-prop.sql'
+  'migration-v146-yongchuang-obituary-template.sql'
+  'migration-v147-obituary-pray-reaction.sql'
+  'migration-v148-wusu-beer-prop.sql'
+  'migration-v149-obituary-v3-last-words.sql'
+  'migration-v150-short-yongchuang-effect-text.sql'
+  'migration-v151-short-wusu-effect-text.sql'
+  'migration-v152-short-qingniao-pumpkin-effect-text.sql'
+  'migration-v153-farm-workshop-batch-brew.sql'
+  'migration-v154-farm-workshop-continuous-brewing.sql'
+  'migration-v157-farm-user-preferences-gigantamax-toggle.sql'
+  'migration-v158-farm-ornamental-crops.sql'
+  'migration-v159-upland-rice.sql'
+  'migration-v160-farm-food-category.sql'
+  'migration-v161-big-pot-workshop.sql'
+  'migration-v162-riceball-food.sql'
+  'migration-v163-special-wine-recipes.sql'
+  'migration-v164-egg-ingredient-dishes.sql'
+  'migration-v165-japanese-sake-prop.sql'
+  'migration-v166-ascended-sake-prop.sql'
+  'migration-v167-koujiao-farm-tool.sql'
+  'migration-v168-edible-foods.sql'
+  'migration-v169-food-quality.sql'
+  'migration-v170-farm-market.sql'
+  'migration-v171-market-statues.sql'
+  'migration-v172-riceball-market.sql'
+  'migration-v173-market-slogans.sql'
+  'migration-v174-concurrency-guards.sql'
 )
 foreach ($m in $migrations) {
   Write-Host "== 应用迁移 $m =="

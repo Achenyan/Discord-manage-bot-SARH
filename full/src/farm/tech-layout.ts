@@ -10,7 +10,7 @@ function parseStoredNodes(raw: unknown): FarmTechTreeNode[] {
   return nodes;
 }
 
-/** 全服共享的 6 棵作物科技树（按作物注册顺序：小麦/西瓜/番茄/大白菜/葡萄/柠檬）。 */
+/** 全服共享的十棵树（土地改造置顶，其后七棵作物、肥料、小偷）；底图若按玩家土地变化由页面按当前查看者选择。 */
 export async function getFarmTechTreeViews(db: D1Database, guildId: string): Promise<FarmTechTreeCropView[]> {
   return farmRead(db, 'trees:' + guildId, () => readTrees(db, guildId));
 }
@@ -19,30 +19,22 @@ async function readTrees(db: D1Database, guildId: string) {
   const res = await db.prepare('SELECT crop_key, nodes_json, revision, updated_at FROM farm_tech_tree_layouts WHERE guild_id = ?').bind(guildId).all<{ crop_key?: string; nodes_json?: string; revision?: number; updated_at?: string }>();
   const rows = res.results ?? [];
   const byCrop = new Map(rows.map((r) => [String(r.crop_key || ''), r]));
-  const out: FarmTechTreeCropView[] = FARM_CROP_REGISTRY.map((crop) => {
-    const row = byCrop.get(crop.key);
+  const ordered: Array<{ key: string; name: string; row: number; backgroundImage?: string }> = [
+    ...FARM_TECH_TREE_EXTRA_TREES.map((extra) => ({ key: extra.key, name: extra.name, row: extra.row, backgroundImage: extra.backgroundImage })),
+    ...FARM_CROP_REGISTRY.map((crop) => ({ key: crop.key, name: crop.name, row: crop.row })),
+  ].sort((a, b) => a.row - b.row);
+  return ordered.map((tree): FarmTechTreeCropView => {
+    const row = byCrop.get(tree.key);
     return {
-      cropKey: crop.key,
-      cropName: crop.name,
-      row: crop.row,
+      cropKey: tree.key,
+      cropName: tree.name,
+      row: tree.row,
       nodes: parseStoredNodes(row?.nodes_json),
       revision: Number(row?.revision) || 0,
       updatedAt: String(row?.updated_at || ''),
+      ...(tree.backgroundImage ? { backgroundImage: tree.backgroundImage } : {}),
     };
   });
-  for (const extra of FARM_TECH_TREE_EXTRA_TREES) {
-    const row = byCrop.get(extra.key);
-    out.push({
-      cropKey: extra.key,
-      cropName: extra.name,
-      row: extra.row,
-      nodes: parseStoredNodes(row?.nodes_json),
-      revision: Number(row?.revision) || 0,
-      updatedAt: String(row?.updated_at || ''),
-      backgroundImage: extra.backgroundImage,
-    });
-  }
-  return out;
 }
 
 

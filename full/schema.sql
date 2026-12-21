@@ -63,7 +63,28 @@ CREATE TABLE IF NOT EXISTS wine_truncate_targets (
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (guild_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS wine_reverse_targets (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  remaining INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (guild_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS huoxingwen_targets (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  remaining INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (guild_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS wusu_stutter_targets (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  remaining INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (guild_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS taisa_translator_targets (
   guild_id TEXT NOT NULL,
   user_id TEXT NOT NULL,
   remaining INTEGER NOT NULL DEFAULT 0,
@@ -129,7 +150,7 @@ CREATE TABLE IF NOT EXISTS farm_crops (
   effect_type TEXT NOT NULL DEFAULT '',
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
-, grow_seedling_minutes INTEGER NOT NULL DEFAULT 0, grow_growing_minutes INTEGER NOT NULL DEFAULT 0, grow_flowering_minutes INTEGER NOT NULL DEFAULT 0, harvest_amount INTEGER NOT NULL DEFAULT 1, attributes TEXT NOT NULL DEFAULT '[]', long_term INTEGER NOT NULL DEFAULT 0);
+, grow_seedling_minutes INTEGER NOT NULL DEFAULT 0, grow_growing_minutes INTEGER NOT NULL DEFAULT 0, grow_flowering_minutes INTEGER NOT NULL DEFAULT 0, harvest_amount INTEGER NOT NULL DEFAULT 1, attributes TEXT NOT NULL DEFAULT '[]', long_term INTEGER NOT NULL DEFAULT 0, ornamental INTEGER NOT NULL DEFAULT 0, grow_seed_minutes INTEGER NOT NULL DEFAULT 0, grow_wither_minutes INTEGER NOT NULL DEFAULT 0, fruit_name TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS farm_daily_land_grants (
   guild_id TEXT NOT NULL,
   user_id TEXT NOT NULL,
@@ -241,7 +262,7 @@ CREATE TABLE IF NOT EXISTS farm_plots (
   slot INTEGER NOT NULL,
   crop_id INTEGER NOT NULL,
   planted_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now')), weed_mask INTEGER NOT NULL DEFAULT 0, water_times TEXT NOT NULL DEFAULT '[]', weather_sun_events TEXT NOT NULL DEFAULT '[]', weather_harvest_mult REAL NOT NULL DEFAULT 1, weather_storm_hit INTEGER NOT NULL DEFAULT 0, weather_destroyed INTEGER NOT NULL DEFAULT 0, force_fruiting INTEGER NOT NULL DEFAULT 0, fert_mask INTEGER NOT NULL DEFAULT 0, fert_yield_pct INTEGER NOT NULL DEFAULT 0, fert_boost_events TEXT NOT NULL DEFAULT '[]', dry_mask INTEGER NOT NULL DEFAULT 0, dry_withered INTEGER NOT NULL DEFAULT 0, giant_id INTEGER NOT NULL DEFAULT 0, flowering_reset_at INTEGER NOT NULL DEFAULT 0, stolen_by TEXT NOT NULL DEFAULT '', land_snapshot TEXT NOT NULL DEFAULT '', weather_sun_bonus_pcts TEXT NOT NULL DEFAULT '[]', potato_mine INTEGER NOT NULL DEFAULT 0, state_version INTEGER NOT NULL DEFAULT 0, last_weather_event_id INTEGER NOT NULL DEFAULT 0, mutation_prop_id INTEGER NOT NULL DEFAULT 0, mutation_quantity INTEGER NOT NULL DEFAULT 0, mutation_rolled INTEGER NOT NULL DEFAULT 0, long_term_harvest_count INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')), weed_mask INTEGER NOT NULL DEFAULT 0, water_times TEXT NOT NULL DEFAULT '[]', weather_sun_events TEXT NOT NULL DEFAULT '[]', weather_harvest_mult REAL NOT NULL DEFAULT 1, weather_storm_hit INTEGER NOT NULL DEFAULT 0, weather_destroyed INTEGER NOT NULL DEFAULT 0, force_fruiting INTEGER NOT NULL DEFAULT 0, fert_mask INTEGER NOT NULL DEFAULT 0, fert_yield_pct INTEGER NOT NULL DEFAULT 0, fert_boost_events TEXT NOT NULL DEFAULT '[]', dry_mask INTEGER NOT NULL DEFAULT 0, dry_withered INTEGER NOT NULL DEFAULT 0, giant_id INTEGER NOT NULL DEFAULT 0, flowering_reset_at INTEGER NOT NULL DEFAULT 0, stolen_by TEXT NOT NULL DEFAULT '', land_snapshot TEXT NOT NULL DEFAULT '', weather_sun_bonus_pcts TEXT NOT NULL DEFAULT '[]', potato_mine INTEGER NOT NULL DEFAULT 0, state_version INTEGER NOT NULL DEFAULT 0, last_weather_event_id INTEGER NOT NULL DEFAULT 0, mutation_prop_id INTEGER NOT NULL DEFAULT 0, mutation_quantity INTEGER NOT NULL DEFAULT 0, mutation_rolled INTEGER NOT NULL DEFAULT 0, long_term_harvest_count INTEGER NOT NULL DEFAULT 0, food_yield_mult REAL NOT NULL DEFAULT 1,
   UNIQUE (guild_id, user_id, slot)
 );
 CREATE TABLE IF NOT EXISTS farm_seeds (
@@ -334,6 +355,7 @@ CREATE TABLE IF NOT EXISTS farm_workshop_workstations (
   name TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   icon TEXT NOT NULL DEFAULT '',
+  working_icon TEXT NOT NULL DEFAULT '',
   unlock_cost_seniority INTEGER NOT NULL DEFAULT 0,
   sort_order INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
@@ -360,6 +382,13 @@ CREATE TABLE IF NOT EXISTS farm_workshop_unlocks (
   station_key TEXT NOT NULL,
   unlocked_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (guild_id, user_id, station_key)
+);
+CREATE TABLE IF NOT EXISTS farm_workshop_feature_unlocks (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  feature_key TEXT NOT NULL,
+  unlocked_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (guild_id, user_id, feature_key)
 );
 CREATE TABLE IF NOT EXISTS farm_workshop_players (
   guild_id TEXT NOT NULL,
@@ -397,9 +426,37 @@ CREATE TABLE IF NOT EXISTS farm_workshop_jobs (
   finish_at INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'running',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  continuous_chain_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_farm_workshop_jobs_active ON farm_workshop_jobs(guild_id, user_id, status, finish_at);
+CREATE TABLE IF NOT EXISTS farm_workshop_continuous_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  station_key TEXT NOT NULL DEFAULT 'brew_barrel',
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  stopped_at TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_farm_workshop_continuous_active_user
+  ON farm_workshop_continuous_sessions(guild_id, user_id) WHERE status = 'active';
+CREATE TABLE IF NOT EXISTS farm_workshop_continuous_chains (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER NOT NULL,
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  slot_no INTEGER NOT NULL,
+  recipe_id INTEGER NOT NULL,
+  current_job_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(session_id, slot_no)
+);
+CREATE INDEX IF NOT EXISTS idx_farm_workshop_continuous_chains_session ON farm_workshop_continuous_chains(session_id, status);
+CREATE INDEX IF NOT EXISTS idx_farm_workshop_jobs_continuous_chain ON farm_workshop_jobs(continuous_chain_id, id);
 CREATE TABLE IF NOT EXISTS farm_weather_config (
   guild_id TEXT PRIMARY KEY,
   rotation_minutes INTEGER NOT NULL DEFAULT 60,
@@ -510,6 +567,19 @@ CREATE TABLE IF NOT EXISTS props (
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 , effect_type TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS pumpkin_shell_shields (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (guild_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS qingniao_next_prop_targets (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  remaining INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (guild_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS punishment_items (id INTEGER PRIMARY KEY AUTOINCREMENT, punishment_id INTEGER NOT NULL, type TEXT NOT NULL CHECK (type IN ('KICK','WARN','MUTE','UNROLE','CUSTOM')), label TEXT, duration INTEGER, unit TEXT CHECK (unit IN ('MINUTE','HOUR','DAY','PERMANENT') OR unit IS NULL), role_id TEXT, grant_role_id TEXT, restore_roles TEXT, added_role TEXT, restored_at TEXT);
 CREATE TABLE IF NOT EXISTS punishments (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, user_name TEXT NOT NULL, reason TEXT NOT NULL, moderator_id TEXT NOT NULL, moderator_name TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')), expires_at TEXT, status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','ENDED','REVOKED')), ended_by TEXT, ended_by_name TEXT, ended_at TEXT, revoked_by TEXT, revoked_by_name TEXT, revoked_at TEXT, revoked_reason TEXT, evidence_url TEXT);
 CREATE TABLE IF NOT EXISTS seniority_accounts (
@@ -689,7 +759,7 @@ CREATE TABLE IF NOT EXISTS seniority_shop_items (
   announce         INTEGER NOT NULL DEFAULT 0,
   enabled          INTEGER NOT NULL DEFAULT 1,
   created_at       TEXT NOT NULL DEFAULT (datetime('now'))
-, sort_order INTEGER NOT NULL DEFAULT 0, item_type TEXT NOT NULL DEFAULT 'ROLE', daily_income INTEGER NOT NULL DEFAULT 0, settle_text TEXT NOT NULL DEFAULT '', card_days INTEGER NOT NULL DEFAULT 0, restock_to INTEGER NOT NULL DEFAULT 0, limit_reset_hours INTEGER NOT NULL DEFAULT 0, jishi_price REAL NOT NULL DEFAULT 0, prop_id INTEGER NOT NULL DEFAULT 0, prop_quantity INTEGER NOT NULL DEFAULT 1, shop_key TEXT NOT NULL DEFAULT 'seniority', seed_crop_id INTEGER NOT NULL DEFAULT 0, seed_emoji TEXT NOT NULL DEFAULT '', tool_kind TEXT NOT NULL DEFAULT '', tool_emoji TEXT NOT NULL DEFAULT '', tool_growth_minutes INTEGER NOT NULL DEFAULT 0, tool_yield_pct INTEGER NOT NULL DEFAULT 0, reward_seniority INTEGER NOT NULL DEFAULT 0);
+, sort_order INTEGER NOT NULL DEFAULT 0, item_type TEXT NOT NULL DEFAULT 'ROLE', daily_income INTEGER NOT NULL DEFAULT 0, settle_text TEXT NOT NULL DEFAULT '', card_days INTEGER NOT NULL DEFAULT 0, restock_to INTEGER NOT NULL DEFAULT 0, limit_reset_hours INTEGER NOT NULL DEFAULT 0, jishi_price REAL NOT NULL DEFAULT 0, prop_id INTEGER NOT NULL DEFAULT 0, prop_quantity INTEGER NOT NULL DEFAULT 1, shop_key TEXT NOT NULL DEFAULT 'seniority', seed_crop_id INTEGER NOT NULL DEFAULT 0, seed_emoji TEXT NOT NULL DEFAULT '', tool_kind TEXT NOT NULL DEFAULT '', tool_emoji TEXT NOT NULL DEFAULT '', tool_growth_minutes INTEGER NOT NULL DEFAULT 0, tool_yield_pct INTEGER NOT NULL DEFAULT 0, reward_seniority INTEGER NOT NULL DEFAULT 0, red_land_discount_pct INTEGER NOT NULL DEFAULT 0, food_icon TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS seniority_task_awards (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   guild_id   TEXT NOT NULL,
@@ -733,6 +803,7 @@ CREATE TABLE IF NOT EXISTS seniority_wardrobe (
   created_at       TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at       TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_seniority_wardrobe_active_unique ON seniority_wardrobe(guild_id, user_id, role_id) WHERE status IN ('OWNED','EQUIPPED');
 CREATE TABLE IF NOT EXISTS stock_bets (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   guild_id    TEXT NOT NULL,
@@ -787,6 +858,8 @@ CREATE TABLE IF NOT EXISTS "stock_points" (
   seq        INTEGER NOT NULL,
   value      REAL    NOT NULL,
   delta      REAL    NOT NULL DEFAULT 0,
+  settlements INTEGER NOT NULL DEFAULT 0,
+  settlement_failed INTEGER NOT NULL DEFAULT 0,
   created_at TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (guild_id, symbol, seq)
 );
@@ -941,7 +1014,7 @@ CREATE TABLE IF NOT EXISTS farm_user_preferences (
   user_id TEXT NOT NULL,
   box_plant_select INTEGER NOT NULL DEFAULT 1,
   dark_mode INTEGER NOT NULL DEFAULT 0,
-  updated_at TEXT NOT NULL DEFAULT (datetime('now')), box_harvest_select INTEGER NOT NULL DEFAULT 1, box_clear_select INTEGER NOT NULL DEFAULT 1, box_compost_select INTEGER NOT NULL DEFAULT 1, box_fertilize_select INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')), box_harvest_select INTEGER NOT NULL DEFAULT 1, box_clear_select INTEGER NOT NULL DEFAULT 1, box_compost_select INTEGER NOT NULL DEFAULT 1, box_fertilize_select INTEGER NOT NULL DEFAULT 1, gigantamax_enabled INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (guild_id, user_id)
 );
 CREATE TABLE IF NOT EXISTS farm_prop_crop_config (
@@ -960,6 +1033,22 @@ CREATE TABLE IF NOT EXISTS farm_tax_config (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS farm_tax_income (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  operation_key TEXT NOT NULL DEFAULT '',
+  gross_income INTEGER NOT NULL DEFAULT 0,
+  tax INTEGER NOT NULL DEFAULT 0,
+  net_income INTEGER NOT NULL DEFAULT 0,
+  rate INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS farm_vat_config (
+  guild_id TEXT PRIMARY KEY,
+  config_json TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS farm_vat_income (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   guild_id TEXT NOT NULL,
   user_id TEXT NOT NULL,
@@ -1052,4 +1141,58 @@ CREATE INDEX IF NOT EXISTS idx_farm_visits_owner_history ON farm_visits (guild_i
 CREATE TABLE IF NOT EXISTS settlement_guard (
   conflict INTEGER NOT NULL,
   CONSTRAINT fs_settlement_conflict_v1 CHECK (0)
+);
+
+-- v160：供销社「食材采购」分类的独立食材背包（可放入工作站，等同作物果实）。
+CREATE TABLE IF NOT EXISTS farm_food_inventory (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  item_id INTEGER NOT NULL,
+  quality TEXT NOT NULL DEFAULT 'normal',
+  quantity INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (guild_id, user_id, item_id, quality)
+);
+CREATE TABLE IF NOT EXISTS farm_food_effects (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  effect_type TEXT NOT NULL,
+  remaining INTEGER NOT NULL DEFAULT 0,
+  multiplier REAL NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (guild_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS farm_market_listings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id TEXT NOT NULL,
+  seller_id TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK (mode IN ('seniority','barter')),
+  item_kind TEXT NOT NULL,
+  item_ref TEXT NOT NULL,
+  item_quality TEXT NOT NULL DEFAULT '',
+  item_name TEXT NOT NULL,
+  item_icon TEXT NOT NULL DEFAULT '',
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  remaining_quantity INTEGER NOT NULL CHECK (remaining_quantity >= 0),
+  unit_price INTEGER NOT NULL DEFAULT 0,
+  want_kind TEXT NOT NULL DEFAULT '',
+  want_ref TEXT NOT NULL DEFAULT '',
+  want_quality TEXT NOT NULL DEFAULT '',
+  want_name TEXT NOT NULL DEFAULT '',
+  want_icon TEXT NOT NULL DEFAULT '',
+  want_quantity INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','sold','cancelled','expired')),
+  listing_fee INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  expires_at INTEGER NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_farm_market_active ON farm_market_listings(guild_id, status, mode, expires_at);
+CREATE INDEX IF NOT EXISTS idx_farm_market_seller ON farm_market_listings(guild_id, seller_id, status, id);
+CREATE TABLE IF NOT EXISTS farm_market_slogans (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  slogan TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (guild_id, user_id)
 );

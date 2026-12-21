@@ -14,14 +14,18 @@ import { discordApi } from '../discord';
 import type { Env } from '../types';
 import { convertMessageText, detectPromptInjection, checkModelOutput, LONGYU_SYSTEM_PROMPT, YUBAGU_SYSTEM_PROMPT, DOUBAO_SYSTEM_PROMPT } from '../rewriter';
 import { getLlmConfig } from '../llm';
-import { getGptifyRemaining, consumeGptifyUse, getClaudeRemaining, consumeClaudeUse, getDeepseekRemaining, consumeDeepseekUse, getDoubaoRemaining, consumeDoubaoUse, getCatgirlRemaining, consumeCatgirlUse, getPhantomTarget, consumePhantomUse, type PhantomTargetRow } from '../props';
+import { getGptifyRemaining, consumeGptifyUse, getClaudeRemaining, consumeClaudeUse, getDeepseekRemaining, consumeDeepseekUse, getDoubaoRemaining, consumeDoubaoUse, getCatgirlRemaining, consumeCatgirlUse, getPhantomTarget, consumePhantomUse, getWusuStutterRemaining, consumeWusuStutterUse, getTaisaTranslatorRemaining, consumeTaisaTranslatorUse, type PhantomTargetRow } from '../props';
 import { catgirlTransform } from '../catgirl';
 import { kouqiuTransform } from '../kouqiu';
 import { getKouqiuRemaining, consumeKouqiuUse } from '../props';
 import { wineTruncateTransform } from '../wine-truncate';
 import { getWineTruncateRemaining, consumeWineTruncateUse } from '../props';
+import { textReverseTransform } from '../wine-reverse';
+import { getTextReverseRemaining, consumeTextReverseUse } from '../props';
 import { huoxingwenTransform } from '../huoxingwen';
 import { getHuoxingwenRemaining, consumeHuoxingwenUse } from '../props';
+import { wusuStutterTransform } from '../wusu-stutter';
+import { taisaTranslatorTransform } from '../taisa-translator';
 import { getClaudeFilterConfig, matchClaudeFilter, CLAUDE_SUSPEND_TEXT } from '../claude-filter';
 import { hmacHex, safeEqual } from './signature';
 
@@ -29,7 +33,7 @@ const aiDb = (env: Env): D1Database => env.AUX_DB || env.DB;
 const WEBHOOK_NAME = '消息改写';
 
 /** webhook 用户名限制：1-80 字符，不能含 clyde / discord */
-function cleanWebhookName(name: string): string {
+export function cleanWebhookName(name: string): string {
   let n = String(name || '').replace(/[\r\n]+/g, ' ').trim();
   n = n.replace(/clyde/gi, '').replace(/discord/gi, '').trim();
   if (!n) n = '成员';
@@ -58,7 +62,7 @@ function phantomWebhookName(name: string): string {
 
 type WebhookInfo = { id: string; token: string };
 
-async function getOrCreateWebhook(env: Env, gid: string, channelId: string): Promise<{ ok: boolean; webhook?: WebhookInfo; error?: string }> {
+export async function getOrCreateWebhook(env: Env, gid: string, channelId: string): Promise<{ ok: boolean; webhook?: WebhookInfo; error?: string }> {
   const token = env.BOT_TOKEN || '';
   if (!token) return { ok: false, error: '主 Bot 未配置 BOT_TOKEN' };
   try {
@@ -105,7 +109,7 @@ async function saveWebhook(env: Env, gid: string, channelId: string, info: Webho
     .catch(() => null);
 }
 
-async function dropWebhookCache(env: Env, channelId: string): Promise<void> {
+export async function dropWebhookCache(env: Env, channelId: string): Promise<void> {
   await aiDb(env).prepare('DELETE FROM message_rewrite_webhooks WHERE channel_id = ?').bind(channelId).run().catch(() => null);
 }
 
@@ -218,13 +222,16 @@ export async function handleMessageRewrite(request: Request, env: Env): Promise<
   const catLeft = await getCatgirlRemaining(env.DB, gid, authorId).catch(() => 0);
   const kouLeft = await getKouqiuRemaining(env.DB, gid, authorId).catch(() => 0);
   const wineLeft = await getWineTruncateRemaining(env.DB, gid, authorId).catch(() => 0);
+  const reverseLeft = await getTextReverseRemaining(env.DB, gid, authorId).catch(() => 0);
   const hxwLeft = await getHuoxingwenRemaining(env.DB, gid, authorId).catch(() => 0);
+  const wusuLeft = await getWusuStutterRemaining(env.DB, gid, authorId).catch(() => 0);
+  const taisaLeft = await getTaisaTranslatorRemaining(env.DB, gid, authorId).catch(() => 0);
   const phRow: PhantomTargetRow | null = await getPhantomTarget(env.DB, gid, authorId).catch(() => null);
   const phLeft = phRow && Number(phRow.remaining || 0) > 0 ? Number(phRow.remaining || 0) : 0;
-  if (!(gptLeft > 0) && !(claudeLeft > 0) && !(dsLeft > 0) && !(dbLeft > 0) && !(catLeft > 0) && !(kouLeft > 0) && !(wineLeft > 0) && !(hxwLeft > 0) && !(phLeft > 0)) return json({ ok: true, skipped: true, reason: 'no_prop_effect' });
+  if (!(gptLeft > 0) && !(claudeLeft > 0) && !(dsLeft > 0) && !(dbLeft > 0) && !(catLeft > 0) && !(kouLeft > 0) && !(reverseLeft > 0) && !(wineLeft > 0) && !(hxwLeft > 0) && !(wusuLeft > 0) && !(taisaLeft > 0) && !(phLeft > 0)) return json({ ok: true, skipped: true, reason: 'no_prop_effect' });
 
   let converted = '';
-  let effectKind: 'gptify' | 'deepseek' | 'doubao' | 'catgirl' | 'kouqiu' | 'wine_truncate' | 'huoxingwen' | 'claude' | 'phantom' = 'gptify';
+  let effectKind: 'gptify' | 'deepseek' | 'doubao' | 'catgirl' | 'kouqiu' | 'text_reverse' | 'wine_truncate' | 'huoxingwen' | 'wusu_stutter' | 'taisa_translator' | 'claude' | 'phantom' = 'gptify';
 
   // Claude翻译器：纯正则检测，不调大模型。命中 → 把消息替换为封号文案（扣 1 次）；不命中 → 整条跳过（不动、不扣）
   if (claudeLeft > 0) {
@@ -242,10 +249,16 @@ export async function handleMessageRewrite(request: Request, env: Env): Promise<
     effectKind = 'catgirl';
   } else if (kouLeft > 0) {
     effectKind = 'kouqiu';
+  } else if (reverseLeft > 0) {
+    effectKind = 'text_reverse';
   } else if (wineLeft > 0) {
     effectKind = 'wine_truncate';
   } else if (hxwLeft > 0) {
     effectKind = 'huoxingwen';
+  } else if (wusuLeft > 0) {
+    effectKind = 'wusu_stutter';
+  } else if (taisaLeft > 0) {
+    effectKind = 'taisa_translator';
   } else if (phLeft > 0) {
     effectKind = 'phantom';
   }
@@ -256,12 +269,22 @@ export async function handleMessageRewrite(request: Request, env: Env): Promise<
   } else if (effectKind === 'kouqiu') {
     // 口球：纯文本转换（不调模型、不受 AI改写 开关影响）
     converted = kouqiuTransform(content);
+  } else if (effectKind === 'text_reverse') {
+    // 洗脚用红酒新效果：纯文本整句颠倒（不调模型、不受 AI改写 开关影响）
+    converted = textReverseTransform(content);
   } else if (effectKind === 'wine_truncate') {
     // 洗脚用红酒：纯文本转换（不调模型、不受 AI改写 开关影响）
     converted = wineTruncateTransform(content);
   } else if (effectKind === 'huoxingwen') {
     // 满山红葡萄酒：纯文本转换（不调模型、不受 AI改写 开关影响）
     converted = huoxingwenTransform(content);
+  } else if (effectKind === 'wusu_stutter') {
+    // 夺命大乌苏：纯文本大舌头转换（不调模型、不受 AI改写 开关影响）；无实际改写时保留原消息且不扣次数。
+    converted = wusuStutterTransform(content);
+    if (converted === content) return json({ ok: true, skipped: true, reason: 'wusu_no_change' });
+  } else if (effectKind === 'taisa_translator') {
+    // 日式清酒：使用本地协和语机械翻译器的汉文→协和语规则；即使译文等于原文也算一次（按用户确认）。
+    converted = taisaTranslatorTransform(content);
   } else if (effectKind === 'phantom') {
     // 幻影坦克：不改写文字，只把 webhook 的发送者名字/头像换成伪装对象；附件仍以链接保留
     converted = content;
@@ -269,7 +292,7 @@ export async function handleMessageRewrite(request: Request, env: Env): Promise<
     if (links.length) converted = (converted ? converted + '\n' : '') + links.join('\n');
   }
 
-  if (effectKind !== 'claude' && effectKind !== 'catgirl' && effectKind !== 'kouqiu' && effectKind !== 'wine_truncate' && effectKind !== 'huoxingwen' && effectKind !== 'phantom') {
+  if (effectKind !== 'claude' && effectKind !== 'catgirl' && effectKind !== 'kouqiu' && effectKind !== 'text_reverse' && effectKind !== 'wine_truncate' && effectKind !== 'huoxingwen' && effectKind !== 'wusu_stutter' && effectKind !== 'taisa_translator' && effectKind !== 'phantom') {
     // AI改写：读后台设置（API Key + 龙语 / 鱼八股 / 豆包腔 各自的开关与提示词）
     const llm = await getLlmConfig(aiDb(env));
     if (!llm.api_key) {
@@ -433,8 +456,11 @@ export async function handleMessageRewrite(request: Request, env: Env): Promise<
   else if (effectKind === 'doubao') await consumeDoubaoUse(env.DB, gid, authorId);
   else if (effectKind === 'catgirl') await consumeCatgirlUse(env.DB, gid, authorId);
   else if (effectKind === 'kouqiu') await consumeKouqiuUse(env.DB, gid, authorId);
+  else if (effectKind === 'text_reverse') await consumeTextReverseUse(env.DB, gid, authorId);
   else if (effectKind === 'wine_truncate') await consumeWineTruncateUse(env.DB, gid, authorId);
   else if (effectKind === 'huoxingwen') await consumeHuoxingwenUse(env.DB, gid, authorId);
+  else if (effectKind === 'wusu_stutter') await consumeWusuStutterUse(env.DB, gid, authorId);
+  else if (effectKind === 'taisa_translator') await consumeTaisaTranslatorUse(env.DB, gid, authorId);
   else if (effectKind === 'phantom') await consumePhantomUse(env.DB, gid, authorId);
   else await consumeGptifyUse(env.DB, gid, authorId);
   return json({ ok: true, status: 'DONE', channel_id: channelId, message_id: messageId, deleted_status: delStatus });
@@ -524,6 +550,14 @@ export async function handleRewriteTargets(request: Request, env: Env): Promise<
   const wineRows = wineRes.results ?? [];
   const wineTruncateRemaining: Record<string, number> = {};
   for (const r of wineRows) wineTruncateRemaining[String(r.user_id)] = Number(r.remaining || 0);
+  // 新洗脚用红酒颠倒：同样不依赖大模型，按剩余次数加入转发名单。
+  const reverseRes = await env.DB
+    .prepare('SELECT user_id, remaining FROM wine_reverse_targets WHERE guild_id = ? AND remaining > 0 ORDER BY user_id')
+    .bind(gid)
+    .all<{ user_id: string; remaining: number }>();
+  const reverseRows = reverseRes.results ?? [];
+  const textReverseRemaining: Record<string, number> = {};
+  for (const r of reverseRows) textReverseRemaining[String(r.user_id)] = Number(r.remaining || 0);
   const hxwRes = await env.DB
     .prepare('SELECT user_id, remaining FROM huoxingwen_targets WHERE guild_id = ? AND remaining > 0 ORDER BY user_id')
     .bind(gid)
@@ -531,6 +565,22 @@ export async function handleRewriteTargets(request: Request, env: Env): Promise<
   const hxwRows = hxwRes.results ?? [];
   const huoxingwenRemaining: Record<string, number> = {};
   for (const r of hxwRows) huoxingwenRemaining[String(r.user_id)] = Number(r.remaining || 0);
+  // 夺命大乌苏大舌头 不依赖大模型：只要还有剩余次数就加入转发名单
+  const wusuRes = await env.DB
+    .prepare('SELECT user_id, remaining FROM wusu_stutter_targets WHERE guild_id = ? AND remaining > 0 ORDER BY user_id')
+    .bind(gid)
+    .all<{ user_id: string; remaining: number }>();
+  const wusuRows = wusuRes.results ?? [];
+  const wusuStutterRemaining: Record<string, number> = {};
+  for (const r of wusuRows) wusuStutterRemaining[String(r.user_id)] = Number(r.remaining || 0);
+  // 日式清酒（协和语翻译/大佐）：不依赖大模型，只要还有剩余次数就加入转发名单
+  const taisaRes = await env.DB
+    .prepare('SELECT user_id, remaining FROM taisa_translator_targets WHERE guild_id = ? AND remaining > 0 ORDER BY user_id')
+    .bind(gid)
+    .all<{ user_id: string; remaining: number }>();
+  const taisaRows = taisaRes.results ?? [];
+  const taisaTranslatorRemaining: Record<string, number> = {};
+  for (const r of taisaRows) taisaTranslatorRemaining[String(r.user_id)] = Number(r.remaining || 0);
   // 幻影坦克 不依赖大模型：只要还有剩余次数就加入转发名单
   const phRes = await env.DB
     .prepare('SELECT user_id, remaining FROM phantom_targets WHERE guild_id = ? AND remaining > 0 ORDER BY user_id')
@@ -547,7 +597,10 @@ export async function handleRewriteTargets(request: Request, env: Env): Promise<
   for (const r of catRows) targetSet.add(String(r.user_id));
   for (const r of kouRows) targetSet.add(String(r.user_id));
   for (const r of wineRows) targetSet.add(String(r.user_id));
+  for (const r of reverseRows) targetSet.add(String(r.user_id));
   for (const r of hxwRows) targetSet.add(String(r.user_id));
+  for (const r of wusuRows) targetSet.add(String(r.user_id));
+  for (const r of taisaRows) targetSet.add(String(r.user_id));
   for (const r of phRows) targetSet.add(String(r.user_id));
   return json({
     ok: true,
@@ -560,7 +613,10 @@ export async function handleRewriteTargets(request: Request, env: Env): Promise<
     catgirl_remaining: catgirlRemaining,
     kouqiu_remaining: kouqiuRemaining,
     wine_truncate_remaining: wineTruncateRemaining,
+    text_reverse_remaining: textReverseRemaining,
     huoxingwen_remaining: huoxingwenRemaining,
+    wusu_stutter_remaining: wusuStutterRemaining,
+    taisa_translator_remaining: taisaTranslatorRemaining,
     phantom_remaining: phantomRemaining,
     llm_enabled: gptEnabled,
     yubagu_enabled: dsEnabled,

@@ -11,7 +11,7 @@ export function fmtNum(n, digits = 2) {
   return String(Math.round(v * 10 ** digits) / 10 ** digits);
 }
 
-/** 作物雪碧图共 6 行（小麦/西瓜/番茄/大白菜/葡萄/柠檬），row 为 0 起行号。 */
-export function rowPos(row) { return `${(Number(row) / 5 * 100).toFixed(4)}%`; }
-export function pctX(px) { return `${(px / 1024 * 100).toFixed(5)}%`; }
-export function pctY(px) { return `${(px / 720 * 100).toFixed(5)}%`; }
+/** 作物雪碧图共 7 行（小麦/西瓜/番茄/大白菜/葡萄/柠檬/南瓜），row 为 0 起行号。 */
+export function rowPos(row) { return `${(Number(row) / 7 * 100).toFixed(4)}%`; }
+export function pctX(px, base = 1024) { return `${(px / base * 100).toFixed(5)}%`; }
+export function pctY(px, base = 720) { return `${(px / base * 100).toFixed(5)}%`; }

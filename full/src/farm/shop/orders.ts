@@ -5,10 +5,12 @@ import { getBalance, listShopItems, type ShopItem } from '../../seniority';
 import { getFarmCrop, listFarmCrops } from '../crops';
 import { getFarmCropRegistryByName } from '../crop-registry';
 import { getFarmTechTreeEffectTotals } from '../tech-effects';
+import { getFarmOrnamentalSeedLockMessage, isFarmOrnamentalSeedLocked } from '../ornamental';
 import { farmD1Changes, getEffectiveFarmLand, getFarmPlayer } from '../foundation';
 import { listFarmInventory } from '../plot-repository';
 import { ensureDailyRedFertilizerGrant } from '../supplies';
 import { prepareFarmRecycleTax } from '../../farm-tax';
+import { prepareProductionVatSettlement } from '../../production-vat';
 import { loadRecyclableExhibitInventory, resolveRecyclableExhibitStorage } from '../../farm-exhibit';
 import { allocateFarmWorkshopProductionDeductions, loadFarmWorkshopProductionInventory } from '../workshop-goods';
 import { parseFarmShopOrderQuery, type FarmShopOrderQuery } from './query';
@@ -137,6 +139,82 @@ async function buySeedOrder(
   return { ok: true, quantity, message, announce: item.announce ? message : null };
 }
 
+/** 食材订单：与种子同样的余额/库存/限购原子结算，买到后进入独立「食材背包」。 */
+async function buyFoodOrder(
+  env: Env,
+  guildId: string,
+  userId: string,
+  item: ShopItem,
+  quote: FarmShopPriceQuote,
+  query: FarmShopOrderQuery,
+  style: CheckoutStyle,
+): Promise<FarmShopOrderResult> {
+  const price = quote.price;
+  if (!quote.techFree && price <= 0) return shopError(item.name, 0, '该食材商品尚未设置价格');
+  const [balance, limitLeft] = await Promise.all([
+    getBalance(env.DB, guildId, userId),
+    farmShopUserLimitCapacity(env, guildId, userId, item),
+  ]);
+  const stockLeft = farmShopStockCapacity(item);
+  const affordable = quote.techFree ? Infinity : Math.floor(balance / price);
+  const maxBuy = Math.max(0, Math.min(affordable, stockLeft, limitLeft));
+  if (quote.techFree && query.mode === 'all' && !Number.isFinite(maxBuy)) return shopError(item.name, 0, '免费商品未设库存或限购，请填写具体数量');
+  const quantity = query.mode === 'all' ? (quote.techFree ? Math.min(maxBuy, FARM_SHOP_BULK_MAX_QUANTITY) : maxBuy) : Number(query.quantity) || 0;
+  if (quantity <= 0) {
+    if (limitLeft <= 0) return shopError(item.name, 0, '你已达该食材商品的每人限购上限');
+    if (stockLeft <= 0) return shopError(item.name, 0, '该食材商品库存不足');
+    return shopError(item.name, 0, `资历不足：该食材每个需 ${price} 资历，你当前只有 ${balance}。`);
+  }
+  if (quantity > maxBuy) {
+    const reasons: string[] = [];
+    if (quantity > affordable) reasons.push(`资历只够买 ${affordable} 个`);
+    if (quantity > stockLeft) reasons.push(`库存只剩 ${stockLeft} 个`);
+    if (quantity > limitLeft) reasons.push(`限购最多还能买 ${limitLeft} 个`);
+    return shopError(item.name, quantity, `无法购买 ${quantity} 个${item.name}：${reasons.join('，')}。本次未扣任何资历，请输入不超过 ${maxBuy} 的数量或 all。`);
+  }
+  const totalCost = price * quantity;
+  const opKey = `farm-shop:${crypto.randomUUID()}`;
+  const limitGuard = buildFarmShopLimitClaimGuard(item, guildId, userId, quantity);
+  const stmts: D1PreparedStatement[] = [
+    env.DB.prepare('INSERT OR IGNORE INTO seniority_accounts (guild_id, user_id, balance, total_earned) VALUES (?, ?, 0, 0)').bind(guildId, userId),
+  ];
+  const claimIndex = stmts.length;
+  stmts.push(env.DB.prepare(
+    "INSERT INTO seniority_redemptions (guild_id, user_id, item_id, cost, status, quantity, operation_key) "
+    + "SELECT ?, ?, ?, ?, 'PROCESSING', ?, ? WHERE "
+    + "EXISTS (SELECT 1 FROM seniority_accounts WHERE guild_id = ? AND user_id = ? AND balance >= ?) "
+    + "AND EXISTS (SELECT 1 FROM seniority_shop_items WHERE id = ? AND guild_id = ? AND shop_key = 'farm' AND item_type = 'FARM_FOOD' AND enabled = 1 AND farm_config_version = ? AND (stock IS NULL) = ? AND (stock IS NULL OR stock >= ?)) "
+    + `AND ${limitGuard.sql}`,
+  ).bind(
+    guildId, userId, item.id, totalCost, quantity, opKey,
+    guildId, userId, totalCost,
+    item.id, guildId, item.farm_config_version ?? 0, item.stock == null ? 1 : 0, quantity,
+    ...limitGuard.bindings,
+  ));
+  stmts.push(env.DB.prepare("UPDATE seniority_accounts SET balance = balance - ?, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND balance >= ? AND changes() = 1").bind(totalCost, guildId, userId, totalCost));
+  if (item.stock != null) {
+    stmts.push(env.DB.prepare("UPDATE seniority_shop_items SET stock = stock - ? WHERE id = ? AND guild_id = ? AND shop_key = 'farm' AND stock IS NOT NULL AND stock >= ? AND changes() = 1").bind(quantity, item.id, guildId, quantity));
+  }
+  stmts.push(
+    env.DB.prepare("INSERT INTO farm_food_inventory (guild_id, user_id, item_id, quality, quantity, updated_at) SELECT ?, ?, ?, 'normal', ?, datetime('now') WHERE changes() = 1 ON CONFLICT(guild_id, user_id, item_id, quality) DO UPDATE SET quantity = farm_food_inventory.quantity + excluded.quantity, updated_at = datetime('now')").bind(guildId, userId, item.id, quantity),
+    env.DB.prepare("UPDATE seniority_redemptions SET status = 'DONE' WHERE operation_key = ? AND status = 'PROCESSING' AND changes() = 1").bind(opKey),
+    env.DB.prepare("INSERT INTO seniority_ledger (guild_id, user_id, delta, balance_after, reason, ref_type, ref_id) SELECT ?, ?, ?, balance, ?, 'FARM_SHOP', ? FROM seniority_accounts WHERE guild_id = ? AND user_id = ? AND changes() = 1").bind(guildId, userId, -totalCost, (style === 'single' ? `购买食材「${item.name}」` : `购买食材「${item.name}」×${quantity}`).slice(0, 60), String(item.id), guildId, userId),
+  );
+  let results: D1Result[];
+  try {
+    results = await env.DB.batch(stmts);
+  } catch (error) {
+    console.error('[farmshop] atomic food purchase error:', error);
+    return shopError(item.name, quantity, `购买「${item.name}」×${quantity}失败，本次未扣任何资源，请稍后重试`);
+  }
+  if (farmD1Changes(results[claimIndex]) < 1) {
+    const now = await getBalance(env.DB, guildId, userId);
+    return shopError(item.name, quantity, `资历、库存或限购状态已变化，${quantity} 个需 ${totalCost} 资历，你当前只有 ${now}。本次未购买。`);
+  }
+  const message = compactMessage('购买', item.name, quantity, totalCost) + (quote.techFree ? '（免费）' : '');
+  return { ok: true, quantity, message, announce: item.announce ? message : null };
+}
+
 /** 农具订单：肥料允许任意整数数量并可从鸡屎/资历组合支付；一次性工具只允许数量 1。 */
 async function buyToolOrder(
   env: Env,
@@ -159,8 +237,8 @@ async function buyToolOrder(
     return shopError(item.name, 0, '该商品不支持多件购买，请直接点击一次购买');
   }
   const growthMinutes = Math.max(0, Math.trunc(Number(item.tool_growth_minutes) || 0));
-  const yieldPct = Math.max(0, Math.trunc(Number(item.tool_yield_pct) || 0));
-  if (isFertilizer && growthMinutes <= 0 && yieldPct <= 0) return shopError(item.name, 0, '该肥料尚未配置效果');
+  const yieldPct = Math.trunc(Number(item.tool_yield_pct) || 0);
+  if (isFertilizer && growthMinutes <= 0 && yieldPct === 0) return shopError(item.name, 0, '该肥料尚未配置效果');
 
   const [balance, jishiHave, limitLeft] = await Promise.all([
     getBalance(env.DB, guildId, userId),
@@ -285,6 +363,12 @@ async function buyRecycleOrder(
   if (rewardPerOrder <= 0 && !item.role_id) return shopError(item.name, 0, '商品未配置奖励，请联系管理员');
   const normalized = normalizeRecycleRule(costs);
   if (!normalized.ok) return shopError(item.name, 0, normalized.message);
+  // 生产制品回收税种边界：仅整单所有正数需求都是生产制品时归增值税，并完全不计农税；
+  // 含作物/属性/展品的混合订单仍整笔归农税。历史成交不因后续配置修改而重算。
+  const pureProductionGoodsRecycle = normalized.rule.productNeed.size > 0
+    && normalized.rule.fixedNeed.size === 0
+    && normalized.rule.attrNeed.size === 0
+    && normalized.rule.exhibitNeed.size === 0;
   const inventory = new Map<number, number>();
   for (const row of inventoryRows) inventory.set(Number(row.crop_id), Math.max(0, Number(row.quantity) || 0));
   const stockLeft = farmShopStockCapacity(item);
@@ -337,14 +421,18 @@ async function buyRecycleOrder(
   guardBinds.push(...limitGuard.bindings);
   const totalReward = rewardPerOrder * quantity;
   let taxQuote: Awaited<ReturnType<typeof prepareFarmRecycleTax>> | undefined;
+  let taxKind: 'farm' | 'vat' | null = null;
   const roleId = String(item.role_id || '');
   const perOrderMinutes = Math.max(0, Number(item.duration_minutes) || 0);
   if (totalReward > 0) {
+    taxKind = pureProductionGoodsRecycle ? 'vat' : 'farm';
     try {
-      taxQuote = await prepareFarmRecycleTax(env.DB, guildId, userId, totalReward);
+      taxQuote = taxKind === 'vat'
+        ? await prepareProductionVatSettlement(env.DB, guildId, userId, totalReward)
+        : await prepareFarmRecycleTax(env.DB, guildId, userId, totalReward);
     } catch (error) {
-      console.error('[farmshop] recycle tax read failed', error);
-      return shopError(item.name, quantity, '农税暂时无法核验，回收未成交');
+      console.error(`[farmshop] recycle ${taxKind} tax read failed`, error);
+      return shopError(item.name, quantity, `${taxKind === 'vat' ? '生产制品增值税' : '农税'}暂时无法核验，回收未成交`);
     }
     guardParts.push(taxQuote.guard);
     guardBinds.push(...taxQuote.bindings);
@@ -378,9 +466,10 @@ async function buyRecycleOrder(
 
   if (taxQuote) {
     const netReward = taxQuote.net;
+    const taxIncomeTable = taxKind === 'vat' ? 'farm_vat_income' : 'farm_tax_income';
     stmts.push(
       env.DB.prepare("UPDATE seniority_accounts SET balance = balance + ?, total_earned = total_earned + ?, updated_at = datetime('now') WHERE guild_id = ? AND user_id = ? AND changes() = 1").bind(netReward, netReward, guildId, userId),
-      env.DB.prepare("INSERT INTO farm_tax_income (guild_id, user_id, operation_key, gross_income, tax, net_income, rate) SELECT ?, ?, ?, ?, ?, ?, ? WHERE changes() = 1").bind(guildId, userId, opKey, totalReward, taxQuote.tax, netReward, taxQuote.rate),
+      env.DB.prepare(`INSERT INTO ${taxIncomeTable} (guild_id, user_id, operation_key, gross_income, tax, net_income, rate) SELECT ?, ?, ?, ?, ?, ?, ? WHERE changes() = 1`).bind(guildId, userId, opKey, totalReward, taxQuote.tax, netReward, taxQuote.rate),
       env.DB.prepare("UPDATE seniority_redemptions SET status = 'DONE' WHERE operation_key = ? AND status = 'PROCESSING' AND changes() = 1").bind(opKey),
       env.DB.prepare("INSERT INTO seniority_ledger (guild_id, user_id, delta, balance_after, reason, ref_type, ref_id) SELECT ?, ?, ?, balance, ?, 'FARM_RECYCLE', ? FROM seniority_accounts WHERE guild_id = ? AND user_id = ? AND changes() = 1").bind(guildId, userId, netReward, (style === 'single' ? `粮食回收：${item.name}` : `粮食回收：${item.name}×${quantity}单`).slice(0, 60), String(item.id), guildId, userId),
     );
@@ -388,7 +477,9 @@ async function buyRecycleOrder(
       const results = await env.DB.batch(stmts);
       if (farmD1Changes(results[claimIndex]) < 1) {
         if (taxRetries > 0) {
-          const latest = await prepareFarmRecycleTax(env.DB, guildId, userId, totalReward);
+          const latest = taxKind === 'vat'
+            ? await prepareProductionVatSettlement(env.DB, guildId, userId, totalReward)
+            : await prepareFarmRecycleTax(env.DB, guildId, userId, totalReward);
           const [, priorConfig, , , priorDay, priorWeek] = taxQuote.bindings;
           const [, newConfig, , , newDay, newWeek] = latest.bindings;
           if (priorConfig === newConfig && (priorDay !== newDay || priorWeek !== newWeek)) {
@@ -452,11 +543,20 @@ async function executeFarmShopOrder(
   const items = await listShopItems(env.DB, guildId, false, 'farm');
   const item = items.find((entry) => Number(entry.id) === Number(itemId));
   if (!item || !item.enabled) return { ok: false, message: '商品不存在或已下架' };
-  if (item.item_type !== 'SEED' && item.item_type !== 'FARM_RECYCLE' && item.item_type !== 'FARM_TOOL') {
+  if (item.item_type !== 'SEED' && item.item_type !== 'FARM_RECYCLE' && item.item_type !== 'FARM_TOOL' && item.item_type !== 'FARM_FOOD') {
     return { ok: false, message: '该商品类别未开放' };
   }
   if (isRedLandExclusiveFarmItem(item) && String(player?.land || '') !== 'red_land') {
     return { ok: false, message: FARM_RED_LAND_EXCLUSIVE_ERROR };
+  }
+  if (item.item_type === 'SEED') {
+    const seedCrop = await getFarmCrop(env.DB, guildId, Number(item.seed_crop_id));
+    if (seedCrop) {
+      const totals = await getFarmTechTreeEffectTotals(env.DB, guildId, userId);
+      if (isFarmOrnamentalSeedLocked(seedCrop.name, totals?.byCrop?.land_transform?.ornamentalSeedUnlockNames || [])) {
+        return shopError(item.name, 0, `${getFarmOrnamentalSeedLockMessage()}后才可购买`);
+      }
+    }
   }
 
   if (item.item_type === 'FARM_RECYCLE') return buyRecycleOrder(env, guildId, userId, item, query, style);
@@ -477,6 +577,7 @@ async function executeFarmShopOrder(
   }
   const quote = quoteFarmShopPrice(item, land, seedPricePct, fertilizerPricePct);
   if (item.item_type === 'FARM_TOOL') return buyToolOrder(env, guildId, userId, item, quote, query, style);
+  if (item.item_type === 'FARM_FOOD') return buyFoodOrder(env, guildId, userId, item, quote, query, style);
   return buySeedOrder(env, guildId, userId, item, quote, query, style);
 }
 

@@ -59,6 +59,23 @@ export async function runFarmAction(slot, action, payload = {}) {
   finally { setBusy(false); }
 }
 
+/** 我的背包详情页“食用”按钮：扣 1 个食物，覆盖为新的食物效果并刷新农场/背包。 */
+export async function eatInventoryFood(itemId, qualityKey = 'normal') {
+  if (state.busy) return;
+  setBusy(true);
+  try {
+    const res = await api('/FSfarm/api/food/eat', { method: 'POST', body: { itemId: Number(itemId), quality: String(qualityKey || 'normal') } });
+    toast(res.message);
+    if (res.farm) applyFarmData(res.farm);
+    else await loadFarm();
+  } catch (e) {
+    toast(e.message, true);
+    await loadFarm().catch(() => {});
+  } finally {
+    setBusy(false);
+  }
+}
+
 export async function runCareAction(action, payload = {}) {
   if (state.busy) return;
   setBusy(true);

@@ -84,6 +84,7 @@ export const FARM_TOOL_KIND_VALUES = [
   'DIAMOND_HOE',
   'POTATO_MINE',
   'HERBICIDE_SPRAY',
+  'KOUJIAO_SAKE',
 ] as const;
 export type FarmToolKind = (typeof FARM_TOOL_KIND_VALUES)[number];
 export type FarmGoldenToolKind = 'GOLDEN_HOE' | 'GOLDEN_WATERING_CAN' | 'GOLDEN_GLOVES' | 'GOLDEN_WHEELBARROW' | 'GOLDEN_SHOVEL';
@@ -136,6 +137,7 @@ export function getFarmToolKindLabel(raw: unknown): string {
     case 'DIAMOND_HOE': return '钻石锄头';
     case 'POTATO_MINE': return '土豆地雷';
     case 'HERBICIDE_SPRAY': return '除草剂';
+    case 'KOUJIAO_SAKE': return '玖弦口嚼酒';
     default: return '农具';
   }
 }
@@ -145,10 +147,11 @@ export function describeFarmToolEffect(raw: unknown, growthMinutes = 0, yieldPct
   const kind = normalizeFarmToolKind(raw);
   if (kind === 'FERTILIZER') {
     const gm = Math.max(0, Math.trunc(Number(growthMinutes) || 0));
-    const yp = Math.max(0, Math.trunc(Number(yieldPct) || 0));
+    const yp = Math.trunc(Number(yieldPct) || 0);
     const parts: string[] = [];
     if (gm > 0) parts.push(`生长增快 ${gm} 分钟`);
     if (yp > 0) parts.push(`产量提升 ${yp}%`);
+    if (yp < 0) parts.push(`产量降低 ${Math.abs(yp)}%`);
     return parts.length ? parts.join(' · ') : '未配置效果';
   }
   const penaltyPct = Number.isFinite(Number(theftPenaltyPct)) ? Math.max(0, Math.min(100, Number(theftPenaltyPct))) : 25;
@@ -166,6 +169,7 @@ export function describeFarmToolEffect(raw: unknown, growthMinutes = 0, yieldPct
   if (kind === 'DIAMOND_HOE') return '单格翻地沤肥时可明确选择金档；也可在 /我的农场 点击「一键沤肥」，二次确认后将所有符合条件的自有作物按金档翻地沤肥；沤肥倍率与金锄头金档一致，永久持有、不消耗';
   if (kind === 'POTATO_MINE') return '消耗品：可在 /我的农场 点击有作物的地块，在植物详情中埋设土豆地雷（每次消耗1个）；拜访者会看到埋雷格所在2×2方格伪装成埋雷格作物的巨大化果实，尝试偷取时触发地雷：偷菜者扣除100资历（不足100扣到0）并立即进入拜访冷却；每人每24小时限购1个';
   if (kind === 'HERBICIDE_SPRAY') return '消耗品：在拜访偷菜时若触发土豆地雷，会自动消耗1个除草剂免疫本次伤害（不扣资历、不立即进入强制冷却），并拆除该颗土豆地雷、解除对应2×2巨大化伪装；每人每24小时限购2个';
+  if (kind === 'KOUJIAO_SAKE') return '消耗品：在植物详情里对普通作物任意生长阶段或普通巨大化使用（每次消耗1个），直接按该作物当前配置的道具化产物变异，并使当刻预计产量提高50%（×1.5向下取整，至少1）并立即锁定；未配置道具化产物、已变异、观赏作物、金巨大化/极巨化不可用；由酿酒桶产出，不上架供销社';
   return '未配置效果';
 }
 
@@ -186,13 +190,14 @@ export function getFarmToolUseHint(raw: unknown): string {
     case 'DIAMOND_HOE': return '可在 /我的农场 点击「一键沤肥」并二次确认，持有即可、不消耗';
     case 'POTATO_MINE': return '点击有作物的地块，在植物详情中埋设土豆地雷，每次埋雷消耗1个';
     case 'HERBICIDE_SPRAY': return '拜访偷菜踩到土豆地雷时自动消耗1个免疫伤害并拆除地雷，每次消耗1个';
+    case 'KOUJIAO_SAKE': return '可在植物详情里对普通作物任意生长阶段或普通巨大化使用，每次消耗1个；直接道具化并使本次产量+50%';
     default: return '农具说明';
   }
 }
 
 /** 内置作物的果实表情（由作物注册表派生；采收获得 / 已收获展示用） */
 export const FARM_FRUIT_EMOJIS: Record<string, { id: string; name: string }> = Object.fromEntries(
-  FARM_CROP_REGISTRY.map((c) => [c.name, { id: c.fruitEmojiId, name: c.fruitEmojiName }]),
+  FARM_CROP_REGISTRY.filter((c) => !!c.fruitEmojiId).map((c) => [c.name, { id: c.fruitEmojiId, name: c.fruitEmojiName }]),
 );
 
 /** 取作物的果实表情 `<:name:id>`；未匹配时返回空串（调用处回退成作物名/个数） */

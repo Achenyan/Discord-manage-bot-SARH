@@ -30,9 +30,11 @@ export async function handleShopAction(action, itemId) {
   if (!item) return;
   const landKey = state.farm?.land?.key || state.farm?.player?.land || '';
   if (item.landLocked === true || (item.redLandOnly === true && landKey !== 'red_land')) return;
+  if (item.techLocked === true) { toast(item.techLockMessage || '需解锁「土地改造 · 园艺爱好者 Ⅰ」', true); return; }
   const needsQuantity = item.category === 'SEED'
     || (item.category === 'FARM_TOOL' && item.toolKind === 'FERTILIZER')
-    || item.category === 'FARM_RECYCLE';
+    || item.category === 'FARM_RECYCLE'
+    || item.category === 'FARM_FOOD';
   if (!needsQuantity) {
     await shopRequest(action, item.id);
     return;
